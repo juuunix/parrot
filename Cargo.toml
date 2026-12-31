@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/shell", "crates/worker", "crates/tool", "xtask"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+
+# Installed build: optimize across crates and strip symbols to keep it small
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

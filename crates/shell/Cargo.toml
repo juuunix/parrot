@@ -1,0 +1,15 @@
+[package]
+name = "parrot-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+parrot-core = { path = "../core" }
+
+[features]
+# Turned on for the installed build
+installed = ["parrot-core/installed"]

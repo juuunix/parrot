@@ -1,0 +1,7 @@
+/.dev/
+/target/
+/docs/
+/.claude/
+/.nomu/
+.DS_Store
+/swift/.build/

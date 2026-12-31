@@ -1,0 +1,28 @@
+#!/bin/sh
+# Runs every development command. Downloads and temporary files stay inside .dev/.
+#   ./dev setup         download dependencies and check their hashes
+#   ./dev app           build a development app in .dev/app/
+#   ./dev release       build .dev/app/Parrot.app, which uses the real user folders
+#   ./dev dist          make .dev/dist/Parrot-<version>.dmg to install on any Mac
+#   ./dev skill         create the Claude Code skill in a test project (.dev/tool-test/)
+#   ./dev try-outside   check that writing outside .dev/ is blocked
+#   ./dev cargo test    run cargo with its cache inside the project
+set -eu
+root="$(cd "$(dirname "$0")" && pwd -P)"
+mkdir -p "$root/.dev/tmp" "$root/.dev/cargo"
+export CARGO_HOME="$root/.dev/cargo" CARGO_TARGET_DIR="$root/.dev/target" TMPDIR="$root/.dev/tmp"
+# Keep this Mac's user name and folder paths out of the programs we give to others
+# Separated by 0x1f so paths may contain spaces. The last matching rule wins, so the project folder comes last
+plain="$(printf '%s\037%s' "--remap-path-prefix=$HOME=~" "--remap-path-prefix=$root=.")"
+case "${1:-}" in
+  setup|try-outside) cd "$root"; exec cargo run -q -p xtask -- "$1" ;;
+  app) cd "$root"; cargo build -q -p parrot-shell -p parrot-worker -p parrot; exec cargo run -q -p xtask -- bundle ;;
+  release|dist)
+    cd "$root"
+    # Built in the release folder, apart from the development programs
+    CARGO_ENCODED_RUSTFLAGS="$plain" cargo build -q --release -p parrot-shell -p parrot-worker -p parrot --features parrot-shell/installed,parrot-worker/installed,parrot/installed
+    exec cargo run -q -p xtask -- "$1" ;;
+  skill) cd "$root"; cargo build -q -p parrot -p parrot-worker; exec cargo run -q -p xtask -- skill ;;
+  "") sed -n '2,9p' "$0"; exit 2 ;;
+  *) exec "$@" ;;
+esac

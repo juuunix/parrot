@@ -1,0 +1,13 @@
+# Building whisper.cpp directly writes into its source folder. Wrapping it here avoids that.
+cmake_minimum_required(VERSION 3.20)
+project(ytwhisper C CXX)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+add_subdirectory(${WHISPER_SOURCE} whisper.cpp)
+add_library(ytwhisper STATIC shim.c)
+target_link_libraries(ytwhisper PRIVATE whisper)

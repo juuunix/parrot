@@ -1,0 +1,93 @@
+//! Downloads the transcription models. Starts only when the app asks.
+use crate::fail::{fail, Fail, Why};
+use crate::tool::patience;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+use parrot_core::download::{fetch_watched, part_of, Item};
+use parrot_core::files::Files;
+use parrot_core::model::{MODEL, VAD};
+
+pub const ITEMS: [(&str, Item); 2] = [MODEL, VAD];
+/// Space that must stay free during and after the download
+const SPARE: u64 = 500_000_000;
+
+fn len(path: PathBuf) -> u64 { std::fs::metadata(path).map_or(0, |m| m.len()) }
+
+pub fn size() -> u64 { ITEMS.iter().map(|(_, i)| i.size).sum() }
+
+/// Whether all models are there. Only sizes are compared; the hash is checked once, after the download
+pub fn is_ready(files: &Files) -> bool { ITEMS.iter().all(|(name, i)| len(files.data().join(name)) == i.size) }
+
+/// Bytes downloaded so far
+pub fn got(files: &Files) -> u64 { got_of(files, &ITEMS) }
+
+fn got_of(files: &Files, items: &[(&str, Item)]) -> u64 {
+    items.iter().map(|(name, i)| { let to = files.data().join(name); if len(to.clone()) == i.size { i.size } else { len(part_of(&to)).min(i.size) } }).sum()
+}
+
+/// Downloads everything. If the connection drops, resumes up to three times. When `keep` returns `false`, stops and keeps what it has.
+pub fn download(files: &Files, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
+    // In development, use files already on this Mac as if they were downloaded, so the large models aren't fetched again
+    let pretend = if cfg!(feature = "installed") { None } else { std::env::var("YTS_MODEL_FROM").ok() };
+    get_all(files, &ITEMS, pretend.as_deref(), files.free_space(files.data())?, &patience, keep)
+}
+
+fn get_all(files: &Files, items: &[(&str, Item)], pretend: Option<&str>, free: u64, rest: &dyn Fn(u64) -> Duration, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
+    let need = items.iter().map(|(_, i)| i.size).sum::<u64>() - got_of(files, items);
+    if free < need + SPARE { return fail(Why::NoSpace, format!("{free}바이트가 남아 있어요. 더 받을 것은 {need}바이트예요")); }
+    for (name, item) in items {
+        let to = files.data().join(name);
+        if len(to.clone()) == item.size { continue; }
+        let url = pretend.map_or(item.url.to_string(), |p| format!("{p}/{}", to.file_name().unwrap_or_default().to_string_lossy()));
+        let before = got_of(files, items) - len(part_of(&to)).min(item.size);
+        let mut waits = [10, 30, 90].into_iter();
+        while let Err(e) = fetch_watched(files, &Item { url: &url, ..*item }, &to, &mut |n| keep(before + n)) {
+            match e.kind() {
+                io::ErrorKind::Interrupted => return Err(Fail::Stopped),
+                io::ErrorKind::ConnectionAborted => {
+                    let Some(seconds) = waits.next() else { return fail(Why::Offline, e) };
+                    // Keep listening for a stop while waiting
+                    for _ in 0..rest(seconds).as_millis().div_ceil(200) {
+                        if !keep(got_of(files, items)) { return Err(Fail::Stopped); }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                io::ErrorKind::InvalidData => return fail(Why::Mismatch, e),
+                _ => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, not(feature = "installed")))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn rests_and_tries_again_but_not_forever() {
+        let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.dev").canonicalize().unwrap();
+        let files = Files::sandbox(&dev, "setup").unwrap();
+        // A server that hangs up right after connecting
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let from = format!("http://{}", server.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || for one in server.incoming() { count.fetch_add(1, Ordering::SeqCst); drop(one); });
+        let items = [("models/m.bin", Item { url: "", sha256: "00", size: 1000 })];
+        let short = |_: u64| Duration::from_millis(1);
+
+        assert!(matches!(get_all(&files, &items, Some(&from), 1000, &short, &mut |_| true), Err(Fail::Because(Why::NoSpace, _))));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "자리가 모자라면 받기 시작하지 않는다");
+        assert!(matches!(get_all(&files, &items, Some(&from), u64::MAX, &short, &mut |_| true), Err(Fail::Because(Why::Offline, _))));
+        assert_eq!(asked.load(Ordering::SeqCst), 4, "처음 한 번과 다시 세 번");
+        // Stops at once if the app goes away during a wait
+        let begin = std::time::Instant::now();
+        let mut keep = |_| begin.elapsed() < Duration::from_millis(700);
+        assert!(matches!(get_all(&files, &items, Some(&from), u64::MAX, &|_| Duration::from_secs(60), &mut keep), Err(Fail::Stopped)));
+        assert!(begin.elapsed() < Duration::from_secs(10));
+    }
+}

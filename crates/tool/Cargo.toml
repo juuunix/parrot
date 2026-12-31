@@ -1,0 +1,12 @@
+[package]
+name = "parrot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+parrot-core = { path = "../core" }
+
+[features]
+# Turned on for the installed build
+installed = ["parrot-core/installed"]

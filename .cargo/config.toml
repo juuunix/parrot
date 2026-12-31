@@ -1,0 +1,7 @@
+[build]
+target-dir = ".dev/target"
+
+[env]
+# Oldest macOS the app supports. Keep in sync with LSMinimumSystemVersion in Info.plist and the README
+MACOSX_DEPLOYMENT_TARGET = "15.4"
+TMPDIR = { value = ".dev/tmp", relative = true, force = true }
