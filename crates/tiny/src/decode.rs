@@ -97,7 +97,8 @@ impl Decoder {
     /// `owned`: for each language, letters that only it may write (of those some language claims)
     pub fn load(f: &File, sound_width: usize, owned: &[String]) -> Res<Decoder> {
         let (shape, pieces) = f.tensor("decoder.embedding.weight")?;
-        let (known, width) = (shape[0], shape[1..].iter().product::<usize>());
+        let (&known, sizes) = shape.split_first().ok_or("the model file is broken")?;
+        let width = sizes.iter().product::<usize>();
         let context = f.size("context")?;
         if width == 0 || width % 4 != 0 || context > 16 { return Err("the model file has settings that don't fit together".into()); }
         let reach = if f.numbers.contains_key("dec_conv2_k") { f.number("dec_conv2_k")?.max(1) } else { 1 };
@@ -346,5 +347,18 @@ mod tests {
         assert_eq!(list, [(5.0, 2), (4.0, 3), (3.0, 0)]);
         assert_eq!(highest(&[9.0, 1.0, 3.0, 3.0], 1), 2);
         assert!((add_odds(0.25f32.ln(), 0.5f32.ln()) - 0.75f32.ln()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error() {
+        // The pieces' numbers as a single value, without a shape
+        let name = b"decoder.embedding.weight";
+        let mut file = b"TZF2\0\0\0\0\x01\0\0\0".to_vec();
+        file.extend([name.len() as u8, 0]);
+        file.extend(name);
+        file.extend([0, 0]);
+        file.resize(file.len().next_multiple_of(4) + 8, 0);
+        let Err(e) = Decoder::load(&File::read(&file).unwrap(), 4, &[String::new()]) else { panic!("깨진 파일을 받아들였다") };
+        assert!(e.contains("model file"), "{e}");
     }
 }
