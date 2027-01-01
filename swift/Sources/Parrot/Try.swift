@@ -115,6 +115,17 @@ struct Try {
                     print("\(w[0]) \(Int((CACurrentMediaTime() - b) * 1000))ms:", terminator: " "); moving("\(w[1])-\(Int(ms)).png")
                 }
                 try? await Task.sleep(nanoseconds: 300_000_000)
+            // Click the button with this name like a real mouse, once it is there
+            case "click":
+                if hand == nil { hand = Hand(delegate, seed: 7) }
+                if await hand!.until(20_000, { hand!.find(rest) != nil }) { await hand!.tap(rest) } else { print("실패: 누를 것이 안 나타남: \(rest)") }
+            // Wait up to so many seconds for a text to show up ("see 30 text") or go away ("gone 30 text"), and say whether it did
+            case "see", "gone":
+                let w = rest.split(separator: " ", maxSplits: 1).map(String.init), b = CACurrentMediaTime(), end = b + (Double(w[0]) ?? 0)
+                func right() -> Bool { texts().contains { $0.contains(w[1]) } == (what == "see") }
+                while !right(), CACurrentMediaTime() < end { await Hand.rest(30) }
+                print(right() ? "좋음" : "실패", String(format: "%.1f초", CACurrentMediaTime() - b), step)
+            case "texts": print(texts().joined(separator: " | "))
             case "say": print(describe(rest))
             case "shot": shot(rest)
             default: print("모르는 할 일: \(step)")
@@ -222,6 +233,14 @@ struct Try {
         if let p = v as? Pressable, p.label == named, !p.isHidden { return p }
         for s in v.subviews.reversed() { if let hit = find(s, named: named) { return hit } }
         return nil
+    }
+
+    /// Every text on the screen.
+    private func texts(_ v: NSView? = nil) -> [String] {
+        let v = v ?? delegate.root!
+        if v.isHidden || v.alphaValue < 0.05 { return [] }
+        let own = (v as? Label)?.text.string ?? (v as? NSTextView)?.string ?? (v as? Pressable)?.label
+        return (own.map { [$0] } ?? []) + v.subviews.flatMap { texts($0) }
     }
 
     private func count(_ v: NSView) -> Int { 1 + v.subviews.reduce(0) { $0 + count($1) } }

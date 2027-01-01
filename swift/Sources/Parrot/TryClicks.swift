@@ -38,6 +38,8 @@ final class Hand {
     /// Makes the window key, or puts it behind as if another app were in use.
     func front(_ yes: Bool) {
         TryApplication.pretendActive = yes
+        // macOS may start the app hidden, and a hidden window can't become key. Its window is transparent, so nothing shows
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         if yes { delegate.window.makeKey() } else { delegate.window.resignKey() }
         if delegate.window.isKeyWindow != yes { print("창의 상태를 바꾸지 못했어요") }
     }
