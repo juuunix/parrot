@@ -95,13 +95,13 @@ fn written(s: &mut Session, link: &str) -> Result<Json, End> {
     let video = found.get("video").cloned().unwrap_or(Json::Null);
     if found.str("state") == Some("done") { return Ok(video); }
     // Without the library folder we can't tell whether the video is new
-    wait(s, text(&video, "videoId"), if flag(&found, "lost") { "Can’t find the library folder, so this video is being transcribed from scratch" } else { "This is a new video, so it’s being transcribed" })
+    wait(s, text(&video, "videoId"), if flag(&found, "lost") { "Can’t find the library folder, so this video is being transcribed from scratch" } else { "This is a new video, so it’s being transcribed" }, false)
 }
 
 fn again(id: &str, language: Option<&str>) -> Result<(), End> {
     let mut s = Session::open()?;
     s.call("script.redo", obj([("videoId", id.into()), ("language", language.map(str::to_string).into())]))?;
-    show(&wait(&mut s, id, "Transcribing again")?);
+    show(&wait(&mut s, id, "Transcribing again", false)?);
     Ok(())
 }
 
@@ -109,7 +109,7 @@ fn again(id: &str, language: Option<&str>) -> Result<(), End> {
 fn download(id: &str) -> Result<(), End> {
     let mut s = Session::open()?;
     s.call("job.model", obj([("videoId", id.into())]))?;
-    show(&wait(&mut s, id, "Transcribing")?);
+    show(&wait(&mut s, id, "Transcribing", true)?);
     Ok(())
 }
 
@@ -119,18 +119,20 @@ fn trash(id: &str) -> Result<(), End> {
     Ok(())
 }
 
-/// Waits until the video in the queue is done, adding it if it isn't there. `what` is the first thing to print.
-fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, End> {
+/// Goes on only if this video needs no model, or one the user agreed to is on its way. Never downloads by itself.
+/// `tried`: whether a download that failed is one we waited for. An older failure is no reason not to ask. `getting`: whether we said that it downloads
+fn check_need(id: &str, job: &Json, tried: bool, getting: &mut bool) -> Result<(), End> {
+    let Some(need) = job.get("need").filter(|n| **n != Json::Null) else { return Ok(()) };
+    match need.str("state") {
+        Some("downloading") => { if !std::mem::replace(getting, true) { eprintln!("Downloading the model ({}).", size(number(need, "size"))); } Ok(()) }
+        Some("stopped") if tried => Err(Trouble::Refused(need.get("failure").cloned().unwrap_or(Json::Null)).into()),
+        _ => Err(End::Ask(question(id, need))),
+    }
+}
+
+/// Waits until the video in the queue is done, adding it if it isn't there. `what` is the first thing to print. `agreed`: whether the user just said yes to the download it needs
+fn wait(s: &mut Session, id: &str, what: &str, agreed: bool) -> Result<Json, End> {
     let mut getting = false;
-    // Never downloads by itself. Waits only if the user already agreed
-    let mut need = |job: &Json| -> Result<(), End> {
-        let Some(need) = job.get("need").filter(|n| **n != Json::Null) else { return Ok(()) };
-        match need.str("state") {
-            Some("downloading") => { if !std::mem::replace(&mut getting, true) { eprintln!("Downloading the model ({}).", size(number(need, "size"))); } Ok(()) }
-            Some("stopped") => Err(Trouble::Refused(need.get("failure").cloned().unwrap_or(Json::Null)).into()),
-            _ => Err(End::Ask(question(id, need))),
-        }
-    };
     let mut told = None;
     let mut said = false;
     // Say only once that YouTube refused and we are waiting to retry
@@ -143,7 +145,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, End> {
         let answer = match asked { Err(Trouble::Lost(_)) => { s.client = Client::reconnect(&s.files, "ai")?; continue; } a => a? };
         let job = answer.get("video").unwrap_or(&Json::Null);
         if answer.str("state") == Some("done") { return Ok(job.clone()); }
-        need(job)?;
+        check_need(id, job, agreed, &mut getting)?;
         if told.is_none() {
             eprintln!("{what}. The video is {} long. Time needed: {}. Wait until this finishes.", clock(number(job, "duration")), about(number(job, "left")));
             told = Some(0);
@@ -154,7 +156,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, End> {
             let data = news.get("data").unwrap_or(&Json::Null);
             if data.str("videoId") != Some(id) { continue; }
             tell_retrying(data);
-            if news.str("news") == Some("job.changed") { need(data)?; }
+            if news.str("news") == Some("job.changed") { check_need(id, data, true, &mut getting)?; }
             match news.str("news") {
                 Some("job.done") => return Ok(data.clone()),
                 Some("job.failed" | "job.changed") if matches!(data.str("state"), Some("failed" | "stopped")) => {
@@ -290,5 +292,13 @@ mod tests {
         // The command that downloads must not be among those Claude Code may run without asking
         let allowed = include_str!("../../core/src/skill.md").lines().find(|l| l.starts_with("allowed-tools:")).unwrap();
         assert!(!allowed.contains("download") && !allowed.contains("}}\" *"), "{allowed}");
+    }
+
+    #[test]
+    fn an_old_failure_is_not_the_answer_to_a_new_request() {
+        let failure = obj([("code", "E-06".into()), ("message", "No internet connection.".into())]);
+        let job = obj([("need", obj([("state", "stopped".into()), ("model", "TinyASR".into()), ("names", vec![Json::from("English")].into()), ("size", 33_400_935.0.into()), ("got", 0.0.into()), ("failure", failure)]))]);
+        assert!(matches!(check_need("aaaaaaaaaaa", &job, false, &mut false), Err(End::Ask(_))), "지난번에 실패했어도 다시 물어본다");
+        assert!(matches!(check_need("aaaaaaaaaaa", &job, true, &mut false), Err(End::Trouble(t)) if t.code() == "E-06"), "방금 허락받은 것이 실패하면 까닭을 말한다");
     }
 }
