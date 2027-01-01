@@ -68,12 +68,9 @@ extension App {
         bar.setAccessibilityLabel(L("Model download"))
         return bar
     }
-    private func metaLabel(_ s: String) -> Label {
-        var style = TextStyle.meta
-        style.tabular = true
-        let label = Label(style.string(s, color: Color.muted, align: .right))
-        label.setFrameSize(label.size())
-        return label
+    /// "12 MB / 43 MB"
+    private func progressText(_ v: Setup, align: NSTextAlignment) -> NSAttributedString {
+        TextStyle.count.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: align)
     }
 
     /// A model name with the Korean object particle, which follows how the name is read aloud.
@@ -83,15 +80,11 @@ extension App {
         SettingRow { [unowned self] in
             let v = setup!, name = L("Speech recognition model")
             if v.state == "downloading" {
-                // Wide enough for the largest numbers, so that nothing moves while it counts
-                let got = metaLabel(Words.bytes(v.size, slash: v.size)), bar = makeBar(), cancel = Button(L("Cancel"), size: .sheet) { self.cancelModel() }, right = Box()
-                got.frame.size.width += 4
-                right.setFrameSize(NSSize(width: got.frame.width + 14 + cancel.frame.width, height: 32))
-                got.frame.origin = NSPoint(x: 0, y: (32 - got.frame.height) / 2); cancel.frame.origin = NSPoint(x: got.frame.width + 14, y: 0)
-                right.add(got, cancel)
-                modelBar = bar; modelGot = got
+                let small = v.ready ? TextStyle.small.string(L("Using {0} while {1} downloads", object(v.use), object(v.target)), color: Color.muted) : nil
+                let bar = makeBar(), right = downloadBox(v)
+                modelBar = bar
                 count()
-                return .init(name: name, right: right, small: v.ready ? TextStyle.small.string(L("Using {0} while {1} downloads", object(v.use), object(v.target)), color: Color.muted) : nil, wide: bar)
+                return .init(name: name, right: right, small: small, wide: bar)
             }
             if !v.ready {
                 let (why, button) = modelStop(size: .sheet)
@@ -100,16 +93,30 @@ extension App {
             let pick = PickBox(modelOptions(), value: v.use, label: name)
             pick.onPick = { [unowned self] in useModel($0) }
             let (one, two) = words(v.use)
-            return .init(name: name, right: pick, small: v.failure.map { TextStyle.small.string($0.shown.title, color: Color.error) } ?? TextStyle.small.string([one, two].compactMap { $0 }.joined(separator: "\n"), color: Color.muted))
+            let about = TextStyle.small.string([one, two].compactMap { $0 }.joined(separator: "\n"), color: Color.muted)
+            return .init(name: name, right: pick, small: v.failure.map { TextStyle.small.string($0.shown.title, color: Color.error) } ?? about)
         }
+    }
+    /// How much has arrived, and the button that stops it. `count` fills in the numbers.
+    private func downloadBox(_ v: Setup) -> Box {
+        // Wide enough for the largest numbers, so that nothing moves while it counts
+        let got = Label(TextStyle.count.string(Words.bytes(v.size, slash: v.size), color: Color.muted, align: .right))
+        let cancel = Button(L("Cancel"), size: .sheet) { self.cancelModel() }, box = Box()
+        got.setFrameSize(got.size())
+        got.frame.size.width += 4
+        box.setFrameSize(NSSize(width: got.frame.width + 14 + cancel.frame.width, height: 32))
+        got.frame.origin = NSPoint(x: 0, y: (32 - got.frame.height) / 2)
+        cancel.frame.origin = NSPoint(x: got.frame.width + 14, y: 0)
+        box.add(got, cancel)
+        modelGot = got
+        return box
     }
     /// Moves the bar and the numbers in settings. Redrawing the row would replace the button under the mouse. False if they aren't there.
     @discardableResult
     private func count() -> Bool {
         guard let v = setup, v.state == "downloading", let bar = modelBar, let got = modelGot else { return false }
         bar.value = v.got / max(v.size, 1)
-        var style = TextStyle.meta; style.tabular = true
-        got.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .right)
+        got.text = progressText(v, align: .right)
         return bar.window != nil
     }
 
@@ -139,39 +146,22 @@ extension App {
         let logo = Label(SideView.logo(size: 34))
         logo.setAccessibilityLabel("Parrot")
         let s = logo.size(); logo.setFrameSize(NSSize(width: s.width + 2, height: s.height + 2))
-        let act = Box(), w = ModelCard.wide
+        let act = Box()
         weak var bar: Bar?, got: Label?
         let draw = { [unowned self, weak body, weak act] in
             guard let body, let act, body.superview != nil || body.window == nil, let v = setup else { return }
             let now = v.state == "downloading"
             if now, let bar, let got {
                 bar.value = v.got / v.size
-                var style = TextStyle.meta; style.tabular = true
-                got.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .center)
+                got.text = progressText(v, align: .center)
                 return
             }
             act.removeAll()
             if now {
-                let b = makeBar(), l = metaLabel("")
-                b.frame = NSRect(x: (w - 280) / 2, y: 6, width: 280, height: 5); l.frame = NSRect(x: 0, y: 23, width: w, height: 20)
-                var style = TextStyle.meta; style.tabular = true
-                l.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .center)
-                act.add(b, l); bar = b; got = l
-                act.setFrameSize(NSSize(width: w, height: 43))
+                (bar, got) = putProgress(v, in: act)
                 body.setText(L("Downloading {0}.", v.target))
             } else {
-                if firstPick == nil { firstPick = v.target.isEmpty ? "TinyASR" : v.target }
-                let (why, button) = modelStop(size: .center)
-                var y: CGFloat = 0
-                for m in v.models {
-                    let (one, two) = words(m.name), tiny = m.name == "TinyASR"
-                    let card = ModelCard(name: m.name, words: one, more: two, size: Words.dots(tiny ? Words.language(v.language) : nil, Words.bytes(m.size)), recommended: tiny, on: m.name == firstPick) { [unowned self] in firstPick = m.name; settingRows.forEach { $0() } }
-                    card.frame.origin = NSPoint(x: 0, y: y); y += card.frame.height + 8
-                    act.addSubview(card)
-                }
-                button.frame = NSRect(x: 0, y: y + 8, width: w, height: 40)
-                act.addSubview(button)
-                act.setFrameSize(NSSize(width: w, height: y + 48))
+                let why = putModels(v, in: act)
                 body.setText(why ?? L("Choose a speech recognition model for your transcripts."), color: why != nil ? Color.error : Color.muted)
             }
             if body.superview != nil { main.relayout() }
@@ -183,6 +173,37 @@ extension App {
         body.build()
         liveRows.append((body, draw))
         return body
+    }
+
+    private func putProgress(_ v: Setup, in box: Box) -> (Bar, Label) {
+        let bar = makeBar(), got = Label(progressText(v, align: .center)), w = ModelCard.wide
+        bar.frame = NSRect(x: (w - 280) / 2, y: 6, width: 280, height: 5)
+        got.frame = NSRect(x: 0, y: 23, width: w, height: 20)
+        box.add(bar, got)
+        box.setFrameSize(NSSize(width: w, height: 43))
+        return (bar, got)
+    }
+
+    /// A card for each model, and the button that downloads the chosen one. Returns why an earlier download stopped.
+    private func putModels(_ v: Setup, in box: Box) -> String? {
+        if firstPick == nil { firstPick = v.target.isEmpty ? "TinyASR" : v.target }
+        let (why, button) = modelStop(size: .center), w = ModelCard.wide
+        var y: CGFloat = 0
+        for m in v.models {
+            let (one, two) = words(m.name), tiny = m.name == "TinyASR"
+            let size = Words.dots(tiny ? Words.language(v.language) : nil, Words.bytes(m.size))
+            let card = ModelCard(name: m.name, words: one, more: two, size: size, recommended: tiny, on: m.name == firstPick) { [unowned self] in
+                firstPick = m.name
+                settingRows.forEach { $0() }
+            }
+            card.frame.origin = NSPoint(x: 0, y: y)
+            y += card.frame.height + 8
+            box.addSubview(card)
+        }
+        button.frame = NSRect(x: 0, y: y + 8, width: w, height: 40)
+        box.addSubview(button)
+        box.setFrameSize(NSSize(width: w, height: y + 48))
+        return why
     }
 
     func openSettings() {

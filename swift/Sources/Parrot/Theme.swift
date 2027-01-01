@@ -48,6 +48,8 @@ struct TextStyle {
     static let body = TextStyle(weight: 400, size: 15, line: 15 * 1.65)
     static let time = TextStyle(weight: 500, size: 13, line: 13 * 1.9, tabular: true)
     static let meta = TextStyle(weight: 400, size: 13, line: 13 * 1.5)
+    /// `meta` for numbers that count up, so that nothing moves
+    static let count = TextStyle(weight: 400, size: 13, line: 13 * 1.5, tabular: true)
     static let small = TextStyle(weight: 400, size: 12, line: 12 * 1.45)
     static let control = TextStyle(weight: 500, size: 13, line: 13 * 1.3)
     static let button = TextStyle(weight: 600, size: 13, line: 13)

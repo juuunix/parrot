@@ -193,8 +193,7 @@ final class ModelCard: Pressable {
         self.on = on
         self.name = Label(TextStyle.setting.string(name, color: Color.text))
         self.words = Label(TextStyle.meta.string(words, color: Color.muted)); self.more = Label(TextStyle.meta.string(more ?? "", color: Color.muted))
-        var style = TextStyle.meta; style.tabular = true
-        self.size = Label(style.string(size, color: Color.muted))
+        self.size = Label(TextStyle.count.string(size, color: Color.muted))
         star = recommended ? Label(TextStyle.small.string(L("Recommended"), color: Color.accentPress)) : nil
         super.init(frame: NSRect(x: 0, y: 0, width: ModelCard.wide, height: 13 + 20 + 20 + (more == nil ? 0 : 20) + 13))
         radius = Radius.m

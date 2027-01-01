@@ -111,8 +111,7 @@ final class CenterBody: Box, Body {
     }
     func setText(_ s: String?, color: NSColor = Color.muted, tabular: Bool = false) {
         text.isHidden = s == nil
-        var style = TextStyle.meta; style.tabular = tabular
-        if let s { text.text = style.string(s, color: color, align: .center) }
+        if let s { text.text = (tabular ? TextStyle.count : TextStyle.meta).string(s, color: color, align: .center) }
         needsLayout = true
         superview?.needsLayout = true
     }
