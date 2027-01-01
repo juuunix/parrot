@@ -57,7 +57,9 @@ impl Job {
         let v = &self.video;
         obj([("videoId", v.id.as_str().into()), ("title", v.title.as_str().into()), ("channel", v.channel.as_str().into()), ("duration", v.seconds.into()),
             ("uploadDate", v.uploaded.as_str().into()), ("state", self.state.name().into()), ("order", self.order.into()), ("from", self.from.name().into()),
-            ("language", self.language.clone().into()), ("model", self.model.map(Engine::name).into()), ("runs", self.runs.iter().map(Run::to_json).collect::<Vec<_>>().into()), ("redo", self.redo.into()), ("error", self.error.map(|w| w.code()).into()), ("reason", self.error.map(|w| w.key()).into()),
+            ("language", self.language.clone().into()), ("model", self.model.map(Engine::name).into()),
+            ("runs", self.runs.iter().map(Run::to_json).collect::<Vec<_>>().into()), ("redo", self.redo.into()),
+            ("error", self.error.map(|w| w.code()).into()), ("reason", self.error.map(|w| w.key()).into()),
             ("failedAt", self.failed_at.into()), ("requestId", self.request.as_str().into())])
     }
 
@@ -69,7 +71,8 @@ impl Job {
             video: Video { id: id.to_string(), title: text("title"), channel: text("channel"), seconds: j.num("duration")?, uploaded: text("uploadDate") },
             state, order: j.num("order")?, from: match j.str("from")? { "app" => From::App, "ai" => From::Ai, _ => return None },
             language: j.str("language").map(str::to_string), model: j.str("model").and_then(Engine::from_name),
-            runs: j.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(Run::from_json).collect()).unwrap_or_default(), redo: j.get("redo") == Some(&Json::Bool(true)), error: j.str("reason").map(Why::from_key), failed_at: j.num("failedAt"), request: text("requestId"),
+            runs: j.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(Run::from_json).collect()).unwrap_or_default(),
+            redo: j.get("redo") == Some(&Json::Bool(true)), error: j.str("reason").map(Why::from_key), failed_at: j.num("failedAt"), request: text("requestId"),
         })
     }
 }

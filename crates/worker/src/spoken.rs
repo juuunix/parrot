@@ -1,5 +1,6 @@
 //! Decides which language is spoken where, before transcription starts, so every model it needs is known up front.
 use crate::chunks::Span;
+use std::collections::BTreeMap;
 use parrot_core::json::{obj, Json};
 
 /// Speech heard at a time to tell its language
@@ -43,24 +44,27 @@ pub fn pieces(speech: &[Span]) -> Vec<Span> {
     out
 }
 
+/// A piece with its most likely language and how likely that is. `None` if it is no language we know
+pub type Heard = (Span, Option<String>, f32);
+
 /// Joins what was heard in each piece into runs that cover the whole video. Unsure pieces and languages that hardly appear go with the language before them.
-///
-/// `heard`: each piece with its most likely language and how likely that is. `None` if it is no language we know.
-pub fn runs(heard: &[(Span, Option<String>, f32)], seconds: f64) -> Vec<Run> {
-    let sure_of = |(span, language, p): &(Span, Option<String>, f32)| language.clone().filter(|_| *p >= sure(span.1 - span.0));
-    let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
-    for h in heard { if let Some(l) = sure_of(h) { *totals.entry(l).or_default() += h.0 .1 - h.0 .0; } }
-    // Nothing was clear enough: take whatever was most likely over all
-    if totals.is_empty() { for (span, l, p) in heard { if let Some(l) = l { *totals.entry(l.clone()).or_default() += (span.1 - span.0) * f64::from(*p); } } }
+pub fn runs(heard: &[Heard], seconds: f64) -> Vec<Run> {
+    let totals = totals(heard);
     let Some(main) = totals.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(l, _)| l.clone()) else { return Vec::new() };
     let mut out: Vec<Run> = Vec::new();
     for h in heard {
-        let Some(language) = sure_of(h).filter(|l| *l == main || totals[l] >= ENOUGH) else { continue };
+        let Some(language) = clear(h).filter(|l| *l == main || totals[l] >= ENOUGH) else { continue };
+        let (start, end) = h.0;
         match out.last_mut() {
-            Some(last) if last.language == language => last.end = h.0 .1,
-            // Change in the middle of the pause
-            Some(last) => { let at = heard.iter().map(|o| o.0 .1).filter(|&e| e <= h.0 .0).fold(last.end, f64::max); let middle = (at + h.0 .0) / 2.0; last.end = middle; out.push(Run { start: middle, end: h.0 .1, language }); }
-            None => out.push(Run { start: 0.0, end: h.0 .1, language }),
+            Some(last) if last.language == language => last.end = end,
+            Some(last) => {
+                // Change in the middle of the pause
+                let before = heard.iter().map(|o| o.0 .1).filter(|&e| e <= start).fold(last.end, f64::max);
+                let middle = (before + start) / 2.0;
+                last.end = middle;
+                out.push(Run { start: middle, end, language });
+            }
+            None => out.push(Run { start: 0.0, end, language }),
         }
     }
     if out.is_empty() { out.push(Run { start: 0.0, end: seconds, language: main }); }
@@ -68,11 +72,25 @@ pub fn runs(heard: &[(Span, Option<String>, f32)], seconds: f64) -> Vec<Run> {
     out
 }
 
+/// The language of a piece, if we can be sure of it
+fn clear((span, language, p): &Heard) -> Option<String> { language.clone().filter(|_| *p >= sure(span.1 - span.0)) }
+
+/// Seconds of speech in each language
+fn totals(heard: &[Heard]) -> BTreeMap<String, f64> {
+    let mut out: BTreeMap<String, f64> = BTreeMap::new();
+    for h in heard { if let Some(l) = clear(h) { *out.entry(l).or_default() += h.0 .1 - h.0 .0; } }
+    if out.is_empty() {
+        // Nothing was clear enough: take whatever was most likely over all
+        for (span, l, p) in heard { if let Some(l) = l { *out.entry(l.clone()).or_default() += (span.1 - span.0) * f64::from(*p); } }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn heard(list: &[(f64, f64, &str, f32)]) -> Vec<(Span, Option<String>, f32)> { list.iter().map(|&(a, b, l, p)| ((a, b), (!l.is_empty()).then(|| l.to_string()), p)).collect() }
+    fn heard(list: &[(f64, f64, &str, f32)]) -> Vec<Heard> { list.iter().map(|&(a, b, l, p)| ((a, b), (!l.is_empty()).then(|| l.to_string()), p)).collect() }
     fn short(runs: &[Run]) -> Vec<(f64, f64, &str)> { runs.iter().map(|r| (r.start, r.end, r.language.as_str())).collect() }
 
     #[test]

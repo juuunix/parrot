@@ -121,6 +121,12 @@ fn probs_of(path: &Path, wav: &Wav, vad: &Path, done: &mut dyn FnMut(f64) -> Res
     Ok(probs)
 }
 
+/// The sound between two times in seconds
+fn sound(wav: &Wav, from: f64, to: f64) -> Result<Vec<f32>, String> {
+    let at = |seconds: f64| (seconds * RATE as f64) as usize;
+    wav.read(at(from), at(to)).map_err(|e| e.to_string())
+}
+
 /// How much of the time for finding the languages goes to finding speech
 const FINDING_SPEECH: f64 = 0.65;
 
@@ -133,7 +139,7 @@ pub fn plan(path: &Path, vad: &Path, lid: &Path) -> Result<(), String> {
     let lid = parrot_tiny::Lid::open(lid)?;
     let pieces = pieces(&spans);
     let heard = pieces.iter().enumerate().map(|(i, &(a, b))| {
-        let odds = lid.hear(&wav.read((a * RATE as f64) as usize, (b * RATE as f64) as usize).map_err(|e| e.to_string())?);
+        let odds = lid.hear(&sound(&wav, a, b)?);
         let (at, &p) = odds.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).ok_or("the language model knows no languages")?;
         // Regional variants share one model
         let language = lid.languages()[at].split(['-', '_']).next().unwrap_or_default().to_string();
@@ -177,7 +183,8 @@ pub fn child(path: &Path, vad: &Path) -> Result<(), String> {
     std::io::stdin().read_line(&mut order).map_err(|e| e.to_string())?;
     end_with_parent();
     let order = Json::parse(&order).map_err(|e| format!("{e:?}"))?;
-    let runs = order.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(|r| Some((Run::from_json(r)?, PathBuf::from(r.str("model")?)))).collect::<Option<Vec<_>>>()).ok_or("no languages given")?;
+    let run = |r: &Json| Some((Run::from_json(r)?, PathBuf::from(r.str("model")?)));
+    let runs: Vec<(Run, PathBuf)> = order.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(run).collect()).ok_or("no languages given")?;
     let (kept, end) = (order.num("kept").unwrap_or(0.0) as usize, order.num("end"));
     let wav = Wav::open(path).map_err(|e| e.to_string())?;
     let probs = probs_of(path, &wav, vad, &mut |p| tell(News::Checked(p)))?;
@@ -200,7 +207,7 @@ fn with_whisper(wav: &Wav, probs: &[f32], runs: &[(Run, PathBuf)], skip: usize) 
     let mut model = Model::open(file)?;
     for (index, &((start, end), language)) in parts.iter().enumerate().skip(skip) {
         let mut hear = |a: f64, b: f64| -> Result<Vec<Heard>, String> {
-            let found = model.transcribe(&wav.read((a * RATE as f64) as usize, (b * RATE as f64) as usize).map_err(|e| e.to_string())?, language)?;
+            let found = model.transcribe(&sound(wav, a, b)?, language)?;
             Ok(found.into_iter().map(|h| Heard { start: (a + h.start).min(b), end: (a + h.end).min(b), text: h.text }).collect())
         };
         let mut segments = hear(start, end)?;
