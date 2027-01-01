@@ -2,7 +2,7 @@
 use super::*;
 use crate::setup;
 use crate::spoken::Run;
-use parrot_core::model::{pack_for, LID, MODEL, MODEL_NAME, PACKS, VAD};
+use parrot_core::model::{pack_for, LID, MODEL, MODEL_NAME, PACKS, TOOL, VAD};
 use crate::work::redo_mark;
 use std::path::Path;
 use std::sync::mpsc::channel;
@@ -20,6 +20,9 @@ fn hub(name: &str) -> Hub {
     // Pretend the model is there by matching only the sizes. Nothing is really transcribed
     files.create_dir(&files.data().join("models")).unwrap();
     for (m, item) in [MODEL, VAD, LID] { files.append(&files.data().join(m)).unwrap().set_len(item.size).unwrap(); }
+    files.create_dir(&files.data().join("tools")).unwrap();
+    files.write(&files.data().join(TOOL.0), b"#!/bin/sh\nexit 1\n").unwrap();
+    files.make_executable(&files.data().join(TOOL.0)).unwrap();
     Hub::new(files.clone(), Log::new(files)).unwrap()
 }
 
@@ -837,4 +840,56 @@ fn a_running_video_an_ai_asks_for_too_downloads_nothing_without_a_yes() {
     });
     assert!(begin.elapsed() < Duration::from_secs(5), "받으려 하지 않고 바로 물어본다");
     assert_eq!(state(&h, "aaaaaaaaaaa"), ("model".into(), Some("none".into())));
+}
+
+#[test]
+fn cancelling_for_one_video_goes_on_for_the_others() {
+    let h = with_tiny("hub-model-cancel-one");
+    let (a, b) = ("aaaaaaaaaaa", "bbbbbbbbbbb");
+    for id in [a, b] { ask(&h, APP, id); }
+    for id in [a, b] { let (job, _) = h.next().unwrap(); assert_eq!(job.video.id, id); heard(&h, &job, "en"); }
+    let call = |what: &str, id: &str| h.call(APP, what, &obj([("videoId", id.into())])).unwrap();
+    let states = || [a, b].map(|id| state(&h, id).1.unwrap());
+    call("job.model", a);
+    call("job.model", b);
+    call("job.model.cancel", a);
+    assert_eq!(states(), ["none", "downloading"]);
+    // Saying yes again joins the same download
+    call("job.model", a);
+    assert_eq!((states(), h.lock().wants.len()), (["downloading".to_string(), "downloading".to_string()], 1));
+    for id in [b, a] { call("job.model.cancel", id); }
+    assert_eq!(states(), ["none", "none"]);
+    assert!(h.lock().wants.is_empty(), "기다리는 영상이 없으면 받지 않는다");
+}
+
+#[test]
+fn cancelling_whisper_for_a_language_tiny_does_not_know_shows_why_again() {
+    let h = with_tiny("hub-model-swap-cancel");
+    h.files.remove_file(&h.files.data().join(MODEL.0)).unwrap();
+    ask(&h, APP, "aaaaaaaaaaa");
+    let (job, _) = h.next().unwrap();
+    heard(&h, &job, "ne");
+    let swap = || { let s = h.lock(); let need = s.view(&s.jobs[0]).get("need").cloned().unwrap(); (need.get("swap") == Some(&Json::Bool(true)), need.str("state").unwrap().to_string()) };
+    assert_eq!(swap(), (true, "none".into()));
+    h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(swap(), (false, "downloading".into()));
+    h.call(APP, "job.model.cancel", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(swap(), (true, "none".into()));
+    assert!(h.lock().wants.is_empty());
+}
+
+#[test]
+fn the_downloader_comes_with_the_first_model_only() {
+    let h = hub("hub-model-tool");
+    both(&h);
+    let size = || { let v = h.call(APP, "setup.status", &obj([("languages", vec![Json::from("ko")].into())])).unwrap(); (v.get("ready") == Some(&Json::Bool(true)), v.get("models").unwrap().as_arr().unwrap()[0].num("size").unwrap() as u64) };
+    let model = setup::size_of(&[VAD, LID, pack_for("ko").unwrap().file]);
+    assert_eq!(size(), (true, model));
+    h.files.remove_file(&h.files.data().join(TOOL.0)).unwrap();
+    assert_eq!(size(), (false, model + TOOL.1.size));
+    // A newer version has another size
+    h.files.write(&h.files.data().join(TOOL.0), b"newer").unwrap();
+    assert!(!size().0, "실행할 수 없으면 아직 없는 것이다");
+    h.files.make_executable(&h.files.data().join(TOOL.0)).unwrap();
+    assert_eq!(size(), (true, model));
 }

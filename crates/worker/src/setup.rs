@@ -1,13 +1,14 @@
-//! Downloads the transcription models. Starts only when someone asked for them.
+//! Downloads the transcription models and the downloader for videos. Starts only when someone asked for them.
 use crate::fail::{fail, Fail, Why};
 use crate::tool::patience;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use parrot_core::download::{fetch_watched, part_of, Item};
 use parrot_core::files::Files;
-use parrot_core::model::LID;
+use parrot_core::model::{LID, TOOL};
 
 /// Where a file goes in the data folder, and where it comes from
 pub type File = (&'static str, Item<'static>);
@@ -19,11 +20,16 @@ fn len(path: PathBuf) -> u64 { std::fs::metadata(path).map_or(0, |m| m.len()) }
 pub fn size_of(items: &[(&str, Item)]) -> u64 { items.iter().map(|(_, i)| i.size).sum() }
 
 /// Only the size is compared; the hash is checked once, after the download
-pub fn have(files: &Files, (name, item): &(&str, Item)) -> bool { len(files.data().join(name)) == item.size }
+pub fn have(files: &Files, (name, item): &(&str, Item)) -> bool {
+    let path = files.data().join(name);
+    // The downloader replaces itself, so any version will do. It counts once it can run
+    if *name == TOOL.0 { return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0); }
+    len(path) == item.size
+}
 
 /// Bytes downloaded so far
 pub fn got_of(files: &Files, items: &[(&str, Item)]) -> u64 {
-    items.iter().map(|(name, i)| { let to = files.data().join(name); if len(to.clone()) == i.size { i.size } else { len(part_of(&to)).min(i.size) } }).sum()
+    items.iter().map(|file| if have(files, file) { file.1.size } else { len(part_of(&files.data().join(file.0))).min(file.1.size) }).sum()
 }
 
 /// Files being downloaded right now
@@ -83,6 +89,7 @@ fn get_all(files: &Files, items: &[(&str, Item)], pretend: Option<&str>, free: u
                 _ => return Err(e.into()),
             }
         }
+        if *name == TOOL.0 { files.make_executable(&to)?; }
     }
     Ok(())
 }

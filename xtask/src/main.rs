@@ -15,11 +15,7 @@ const LIMIT: u64 = 3_000_000_000;
 const ITEMS: [(&str, Item); 3] = [
     parrot_core::model::MODEL,
     parrot_core::model::VAD,
-    ("tools/yt-dlp", Item {
-        url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
-        sha256: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
-        size: 37929376,
-    }),
+    parrot_core::model::TOOL,
 ];
 
 const WHISPER_URL: &str = "https://github.com/ggml-org/whisper.cpp.git";
@@ -81,7 +77,7 @@ fn setup(root: &Path) -> Result<(), Box<dyn Error>> {
         };
         println!("{state}: {name}");
     }
-    files.make_executable(&files.data().join("tools/yt-dlp"))?;
+    files.make_executable(&files.data().join(parrot_core::model::TOOL.0))?;
 
     let source = root.join(".dev/src/whisper.cpp");
     let state = if source_is_good(&source) { "present" } else {
@@ -121,15 +117,16 @@ fn bundle(root: &Path, finished: bool, folder: &str) -> Result<PathBuf, Box<dyn 
     let resources = files.create_dir(&app.join("Contents/Resources"))?;
     files.write(&resources.join("AppIcon.icns"), &fs::read(root.join("assets/AppIcon.icns"))?)?;
     if finished {
-        for (from, to) in [("assets/Pretendard.woff2", "Pretendard.woff2"), ("assets/Pretendard-LICENSE.txt", "Pretendard-LICENSE.txt"), (".dev/src/whisper.cpp/LICENSE", "whisper.cpp-LICENSE.txt")] {
-            files.write(&resources.join(to), &fs::read(root.join(from))?)?;
+        let licenses = files.create_dir(&resources.join("Licenses"))?;
+        for (from, to) in [
+            ("assets/Pretendard.woff2", resources.join("Pretendard.woff2")),
+            ("THIRD_PARTY.md", licenses.join("THIRD_PARTY.md")),
+            ("assets/Pretendard-LICENSE.txt", licenses.join("Pretendard.txt")),
+            (".dev/src/whisper.cpp/LICENSE", licenses.join("whisper.cpp.txt")),
+            ("crates/tiny/LICENSE", licenses.join("TinyASR.txt")),
+        ] {
+            files.write(&to, &fs::read(root.join(from))?)?;
         }
-        // The audio downloader. The worker copies it to its data folder on first launch. Only a file with the right hash is included
-        let (tool, item) = ITEMS.iter().find(|(p, _)| *p == "tools/yt-dlp").ok_or("the tool isn’t in the list")?;
-        let from = root.join(".dev/data").join(tool);
-        if !is_good(&from, item)? { return Err("yt-dlp isn’t the expected file. Run ./dev setup first".into()); }
-        files.write(&resources.join("yt-dlp"), &fs::read(from)?)?;
-        files.make_executable(&resources.join("yt-dlp"))?;
     }
     files.write(&app.join("Contents/Info.plist"), INFO.replace("{version}", env!("CARGO_PKG_VERSION")).replace("{name}", name).replace("{id}", id).as_bytes())?;
     let out = Command::new("/usr/bin/codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app).output()?;

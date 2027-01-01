@@ -1,4 +1,4 @@
-//! Model files for transcription. Downloads are checked against the hashes written here, so a changed file on the server is never used.
+//! Files Parrot needs for transcription. Downloads are checked against the hashes written here, so a changed file on the server is never used.
 use crate::download::Item;
 
 /// Transcription model. The path is relative to the data folder
@@ -14,6 +14,13 @@ pub const VAD: (&str, Item) = ("models/ggml-silero-v6.2.0.bin", Item {
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
     sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     size: 885_098,
+});
+
+/// The downloader for videos. It comes from its own release page instead of inside the app, and replaces itself with newer versions later
+pub const TOOL: (&str, Item) = ("tools/yt-dlp", Item {
+    url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
+    sha256: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
+    size: 37_929_376,
 });
 
 /// Shown in the UI for all of `PACKS` together

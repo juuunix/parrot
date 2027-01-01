@@ -153,7 +153,7 @@ impl Inside {
         // It waits for a model, not for its turn
         if let Some(need) = models.need(job).filter(|_| job.state == State::Waiting && now.is_none()) {
             for (k, v) in &mut items { if k == "state" { *v = "model".into(); } }
-            items.push(("need".into(), self.need_view(&need)));
+            items.push(("need".into(), self.need_view(&job.video.id, &need)));
         }
         items.push(("progress".into(), now.map_or(0.0, |n| n.progress).into()));
         items.push(("failure".into(), job.error.map(Why::to_json).into()));
@@ -222,7 +222,6 @@ impl Hub {
             job.state = State::Waiting;
         }
         let tool = Tool::new(files.clone(), log.clone());
-        if let Err(e) = tool.unpack() { log.write(Level::Error, "tool.missing", &request_id()?, obj([("detail", e.to_string().into())])); }
         Ok(Hub { files: files.clone(), log, jobs, tool, state: Mutex::new(Inside::new(files, list)), wake: Condvar::new(), saving: Mutex::default() })
     }
 
@@ -325,7 +324,7 @@ impl Hub {
         if let Some(n) = s.now.as_ref().filter(|n| now - s.app_seen > LINGER && !from_ai(&n.id)) { n.stop.stop(); }
         if now - s.app_seen > LINGER { s.drop_app_wants(); }
         let models = s.models();
-        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed && models.need(j).is_none_or(|n| s.is_coming(&n)));
+        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed && models.need(j).is_none_or(|n| s.is_coming(&j.video.id, &n)));
         if work_left || now - s.anyone_seen < LINGER { return false; }
         s.closing = true;
         self.wake.notify_all();

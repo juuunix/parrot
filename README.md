@@ -22,7 +22,7 @@ The app is in English and Korean, and follows your Mac's language.
 ```
 
 1. Open the disk image and drag **Parrot** to the Applications folder.
-2. Open it, pick a speech recognition model, and click **Download**. TinyASR is about 43 MB for Korean and asks before downloading another language. Whisper large-v3 is 1.1 GB.
+2. Open it, pick a speech recognition model, and click **Download**. TinyASR is about 43 MB for Korean and asks before downloading another language. Whisper large-v3 is 1.1 GB. The first download also gets [yt-dlp](https://github.com/yt-dlp/yt-dlp) (38 MB), which fetches the audio from YouTube.
 
 The app isn't notarized. If macOS blocks it on another Mac, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
@@ -60,3 +60,7 @@ Run `./dev` to list all commands. Development builds only write inside `.dev/`.
 | `crates/shell` | Connects the Swift UI to the worker |
 | `crates/core` | Shared code |
 | `xtask/` | Setup and packaging |
+
+## Third-party software
+
+See [THIRD_PARTY.md](THIRD_PARTY.md).

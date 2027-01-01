@@ -38,19 +38,6 @@ pub struct Tool {
 impl Tool {
     pub fn new(files: Files, log: Log) -> Tool { Tool { files, log, changing: Mutex::default(), pretend: if cfg!(feature = "installed") { None } else { std::env::var("YTS_TOOL_NEWS").ok() } } }
 
-    /// Copies the bundled downloader the first time only. Later it gets updated, so it must not be overwritten.
-    pub fn unpack(&self) -> io::Result<()> {
-        let from = std::env::current_exe()?.with_file_name("../Resources/yt-dlp");
-        let to = self.dir().join("yt-dlp");
-        if to.is_file() || !from.is_file() { return Ok(()); }
-        self.files.create_dir(&self.dir())?;
-        // Copy first, then rename, so an interruption never leaves half a file in use
-        let fresh = self.dir().join("yt-dlp.new");
-        self.files.write(&fresh, &std::fs::read(from)?)?;
-        self.files.make_executable(&fresh)?;
-        self.files.rename(&fresh, &to)
-    }
-
     fn dir(&self) -> PathBuf { self.files.data().join("tools") }
 
     /// Used to notice when the current downloader has been replaced
