@@ -61,27 +61,27 @@ impl Hub {
         s.jobs[0].clone()
     }
 
-    pub fn run_jobs(&self) {
-        while let Some((job, stop)) = self.next() {
-            let id = job.video.id.clone();
-            let _awake = StayAwake::start();
-            let work = Work {
-                files: &self.files,
-                log: &self.log,
-                jobs: &self.jobs,
-                tool: &self.tool,
-                stop: &stop,
-                old: &|id, folder| newest_in(&self.library_or_last(), folder, id),
-                redo: &|| self.wants_redo(&job),
-                planned: &|runs| self.planned(&id, runs),
-                ready: &|| { let s = self.lock(); s.job(&id).is_none_or(|j| s.need(j).is_none()) },
-                kept: &|| self.kept(&id),
-                retrying: &|on| self.retrying(&id, on),
-                saving: &self.saving,
-            };
-            let done = work.run(&job, &mut |state, progress| self.progress(&id, state, progress));
-            self.finish(&job, done);
-        }
+    pub fn run_jobs(&self) { while let Some((job, stop)) = self.next() { self.run_job(&job, &stop); } }
+
+    pub(super) fn run_job(&self, job: &Job, stop: &Stop) {
+        let id = job.video.id.as_str();
+        let _awake = StayAwake::start();
+        let work = Work {
+            files: &self.files,
+            log: &self.log,
+            jobs: &self.jobs,
+            tool: &self.tool,
+            stop,
+            old: &|id, folder| newest_in(&self.library_or_last(), folder, id),
+            redo: &|| self.wants_redo(job),
+            planned: &|runs| self.planned(id, runs),
+            ready: &|| { let s = self.lock(); s.job(id).is_none_or(|j| s.need(j).is_none()) },
+            kept: &|| self.kept(id),
+            retrying: &|on| self.retrying(id, on),
+            saving: &self.saving,
+        };
+        let done = work.run(job, &mut |state, progress| self.progress(id, state, progress));
+        self.finish(job, done);
     }
 
     /// Whether this is a redo. It may have been asked for after the start, so look at the queue as it is now

@@ -141,6 +141,8 @@ impl Work<'_> {
     fn runs(&self, job: &Job, wav: &Path, progress: &mut Progress) -> Result<Vec<Run>, Fail> {
         if let Some(language) = &job.language { return Ok(vec![Run { start: 0.0, end: f64::MAX, language: language.clone() }]); }
         if !job.runs.is_empty() { return Ok(job.runs.clone()); }
+        // If an AI asked for this video meanwhile, even the small language model needs a yes first
+        if !(self.ready)() { return Err(Fail::Stopped); }
         setup::get_lid(self.files, &mut |_| self.stop.check().is_ok())?;
         let mut found = Vec::new();
         listen::find_runs(self.files, wav, self.stop, &mut |news| {

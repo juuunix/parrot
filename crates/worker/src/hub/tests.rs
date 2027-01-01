@@ -817,3 +817,24 @@ fn an_ai_that_was_cut_off_can_run_the_same_download_again() {
     assert_eq!(again(AI, "aaaaaaaaaaa").unwrap().str("state"), Some("done"), "그사이 다 됐으면 그 글을 준다");
     assert!(matches!(again(AI, "bbbbbbbbbbb"), Err(Fail::Because(Why::NotWaiting, _))));
 }
+
+#[test]
+fn a_running_video_an_ai_asks_for_too_downloads_nothing_without_a_yes() {
+    // The app's videos get the small language model along the way, but this one becomes the AI's while it runs
+    let h = hub("hub-model-ai-joins");
+    both(&h);
+    h.files.remove_file(&h.files.data().join(LID.0)).unwrap();
+    let audio = h.files.create_dir(&h.files.data().join("audio")).unwrap();
+    h.files.write(&audio.join("aaaaaaaaaaa.wav"), b"").unwrap();
+    ask(&h, APP, "aaaaaaaaaaa");
+    let (job, stop) = h.next().unwrap();
+    ask(&h, AI, "aaaaaaaaaaa");
+    let begin = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| h.run_job(&job, &stop));
+        while h.lock().now.is_some() && begin.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(20)); }
+        stop.stop();
+    });
+    assert!(begin.elapsed() < Duration::from_secs(5), "받으려 하지 않고 바로 물어본다");
+    assert_eq!(state(&h, "aaaaaaaaaaa"), ("model".into(), Some("none".into())));
+}
