@@ -46,7 +46,7 @@ impl Hub {
 
     /// Puts a failed video back at the end of the queue.
     pub(super) fn retry(&self, id: &str, stop: &Stop) -> Result<Json, Fail> {
-        if self.lock().job(id).is_none() { return fail(Why::NotWaiting, "줄에 없어요"); }
+        if self.lock().job(id).is_none() { return fail(Why::NotWaiting, "not in the queue"); }
         self.add(id, From::App, None, stop)
     }
 
@@ -54,7 +54,7 @@ impl Hub {
 
     /// The text transcribed so far
     pub(super) fn read_parts(&self, id: &str) -> Result<Json, Fail> {
-        if self.lock().job(id).is_none() { return fail(Why::NotWaiting, "줄에 없어요"); }
+        if self.lock().job(id).is_none() { return fail(Why::NotWaiting, "not in the queue"); }
         let segments: Vec<_> = self.jobs.parts(id)?.into_iter().flat_map(|p| p.segments).collect();
         // The audio isn't finished yet, so don't add the closing "no speech" mark
         let paras = text::paragraphs(&segments, 0.0);
@@ -63,9 +63,9 @@ impl Hub {
 
     /// Transcribes an existing transcript again. The old one stays until the new one is done.
     pub(super) fn redo(&self, id: &str, from: From, language: Option<&str>, stop: &Stop) -> Result<Json, Fail> {
-        if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "모르는 언어예요"); }
+        if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "unknown language"); }
         let mut s = self.shelf()?;
-        let Some(entry) = s.library.find(id) else { return fail(Why::NotFound, "보관함에 없어요") };
+        let Some(entry) = s.library.find(id) else { return fail(Why::NotFound, "not in the library") };
         let t = &entry.script;
         // If the transcript's own details are complete, don't ask YouTube again. This also keeps a title the user edited
         if t.seconds > 0.0 {
@@ -93,7 +93,7 @@ impl Hub {
 
     pub(super) fn enqueue(&self, id: &str, from: From, language: Option<&str>, redo: bool, stop: &Stop) -> Result<Json, Fail> {
         if !self.has_model() { return fail(Why::NoModel, ""); }
-        if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "모르는 언어예요"); }
+        if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "unknown language"); }
         let known = {
             let (s, found) = self.script_of(id);
             let old = s.job(id);
@@ -109,7 +109,7 @@ impl Hub {
         let last = next_order(&s.jobs);
         // If another request looked it up first, use that result
         let fresh = s.checked.get(id).cloned().or(fetched);
-        let gone = || fail(Why::NotFound, "그사이 없어졌어요");
+        let gone = || fail(Why::NotFound, "gone in the meantime");
         let mut job = match old {
             // Same as a retry for a failed job
             Some(at) if s.jobs[at].state == State::Failed => {
@@ -158,12 +158,12 @@ impl Hub {
     /// Moves a waiting video in front of `before`, or to the end without `before`. Never ahead of the video being processed.
     pub(super) fn move_to(&self, id: &str, before: Option<&str>) -> Result<Json, Fail> {
         let mut s = self.lock();
-        let Some(from) = s.place_of(id).filter(|&at| s.jobs[at].state == State::Waiting && s.doing(id).is_none()) else { return fail(Why::NotWaiting, "기다리는 영상이 아니에요") };
+        let Some(from) = s.place_of(id).filter(|&at| s.jobs[at].state == State::Waiting && s.doing(id).is_none()) else { return fail(Why::NotWaiting, "not a waiting video") };
         if before == Some(id) { return Ok(s.line()); }
         let mut line = s.jobs.clone();
         let job = line.remove(from);
         let wanted = match before {
-            Some(b) => line.iter().position(|j| j.video.id == b).map_or_else(|| fail(Why::NotWaiting, "앞에 세울 영상이 없어요"), Ok)?,
+            Some(b) => line.iter().position(|j| j.video.id == b).map_or_else(|| fail(Why::NotWaiting, "no such video to go before"), Ok)?,
             None => line.len(),
         };
         let at = wanted.max(after_now(&s, &line));
@@ -181,7 +181,7 @@ impl Hub {
     /// Stops a video and removes it from the queue, with its audio and chunks.
     pub(super) fn drop_job(&self, id: &str) -> Result<Json, Fail> {
         let mut s = self.lock();
-        let Some(at) = s.place_of(id) else { return fail(Why::NotWaiting, "줄에 없어요") };
+        let Some(at) = s.place_of(id) else { return fail(Why::NotWaiting, "not in the queue") };
         if let Some(n) = s.doing(id) { n.stop.stop(); }
         self.jobs.remove(id)?;
         let job = s.jobs.remove(at);

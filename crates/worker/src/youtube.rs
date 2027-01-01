@@ -49,14 +49,14 @@ impl YtDlp {
         let mut run = stop.spawn(self.command(id)?.args(["--dump-json", "--skip-download"]))?;
         let errors = read_all(run.child.stderr.take());
         let mut out = Vec::new();
-        run.child.stdout.take().expect("파이프").read_to_end(&mut out)?;
+        run.child.stdout.take().expect("pipe").read_to_end(&mut out)?;
         let status = run.wait()?;
         stop.check()?;
         if !status.success() { return Err(why(&errors.join().unwrap_or_default())); }
         let text = String::from_utf8_lossy(&out);
         let json = Json::parse(text.trim()).or_else(|e| fail(Why::Unreadable, e))?;
         // Queuing another video's info would not match the video that was asked for
-        video(&json).and_then(|v| if v.id == id { Ok(v) } else { fail(Why::Unreadable, format!("다른 영상의 정보가 왔어요: {}", v.id)) })
+        video(&json).and_then(|v| if v.id == id { Ok(v) } else { fail(Why::Unreadable, format!("got the details of another video: {}", v.id)) })
     }
 
     /// Downloads only the audio in the original language. Resumes a partial download. `progress` receives the fraction done (0 to 1).
@@ -70,13 +70,13 @@ impl YtDlp {
             .args(["--progress-template", "download:%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s", "--output"]).arg(&path);
         let mut run = stop.spawn(&mut command)?;
         let errors = read_all(run.child.stderr.take());
-        for line in BufReader::new(run.child.stdout.take().expect("파이프")).lines().map_while(Result::ok) {
+        for line in BufReader::new(run.child.stdout.take().expect("pipe")).lines().map_while(Result::ok) {
             if let Some(p) = part_done(&line) { progress(p); }
         }
         let status = run.wait()?;
         stop.check()?;
         if !status.success() { return Err(why(&errors.join().unwrap_or_default())); }
-        if !path.is_file() { return fail(Why::Unreadable, "소리 파일이 생기지 않았어요"); }
+        if !path.is_file() { return fail(Why::Unreadable, "no audio file was made"); }
         Ok(path)
     }
 }
@@ -96,7 +96,7 @@ fn part_done(line: &str) -> Option<f64> {
 fn video(json: &Json) -> Result<Video, Fail> {
     let text = |k: &str| json.str(k).unwrap_or("").to_string();
     if matches!(json.str("live_status"), Some("is_live" | "is_upcoming" | "post_live")) { return fail(Why::Live, ""); }
-    let (Some(id), Some(seconds)) = (json.str("id"), json.num("duration")) else { return fail(Why::Unreadable, "영상 번호나 길이가 없어요") };
+    let (Some(id), Some(seconds)) = (json.str("id"), json.num("duration")) else { return fail(Why::Unreadable, "no video ID or length") };
     let d = text("upload_date");
     let uploaded = if d.len() == 8 && d.is_ascii() { format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..]) } else { String::new() };
     let channel = json.str("channel").or(json.str("uploader")).unwrap_or("").to_string();
@@ -105,7 +105,7 @@ fn video(json: &Json) -> Result<Video, Fail> {
 
 /// Works out the reason from yt-dlp's errors. If the video is blocked, needs a login or isn't allowed in this country, we report it and don't look for a way around.
 fn why(errors: &str) -> Fail {
-    let line = errors.lines().find(|l| l.starts_with("ERROR:")).or_else(|| errors.lines().last()).unwrap_or("이유를 남기지 않았어요");
+    let line = errors.lines().find(|l| l.starts_with("ERROR:")).or_else(|| errors.lines().last()).unwrap_or("no reason given");
     let has = |words: &[&str]| { let l = line.to_lowercase(); words.iter().any(|w| l.contains(w)) };
     // The first match wins, so the order matters: the "private video" error also mentions signing in
     let reason = if has(&["no space left on device", "disk quota exceeded"]) { Why::NoSpace }
@@ -132,7 +132,7 @@ pub fn thumb(files: &Files, id: &str) -> std::io::Result<bool> {
     let good = done.success() && std::fs::read(&part).is_ok_and(|b| b.starts_with(&[0xff, 0xd8]));
     if good { files.rename(&part, &path)?; return Ok(true); }
     if part.is_file() { files.remove_file(&part)?; }
-    Err(std::io::Error::other("썸네일을 받지 못했어요"))
+    Err(std::io::Error::other("couldn’t download the thumbnail"))
 }
 
 /// Converts the audio to what the model takes (16 kHz, mono).
@@ -145,10 +145,10 @@ pub fn convert(files: &Files, m4a: &Path, stop: &Stop) -> Result<PathBuf, Fail> 
     stop.check()?;
     if !status.success() {
         // If it failed for lack of space, the audio itself is fine. An hour takes about 115 MB
-        if files.free_space(files.data())? < 50_000_000 { return fail(Why::NoSpace, "소리를 바꿀 자리가 없어요"); }
+        if files.free_space(files.data())? < 50_000_000 { return fail(Why::NoSpace, "no space to convert the audio"); }
         // If broken audio were kept, every retry would fail
         files.remove_file(m4a)?;
-        return fail(Why::Unknown, format!("소리를 바꾸지 못했어요: {}", errors.join().unwrap_or_default().trim()));
+        return fail(Why::Unknown, format!("couldn’t convert the audio: {}", errors.join().unwrap_or_default().trim()));
     }
     files.rename(&half, &wav)?;
     Ok(wav)

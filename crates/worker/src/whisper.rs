@@ -38,7 +38,7 @@ impl Model {
     pub fn open(path: &Path) -> Result<Model, String> {
         let c = c_path(path)?;
         // SAFETY: c outlives the call. Returns null on failure.
-        NonNull::new(unsafe { yt_model_open(c.as_ptr()) }).map(Model).ok_or_else(|| format!("모델을 읽지 못했어요: {}", path.display()))
+        NonNull::new(unsafe { yt_model_open(c.as_ptr()) }).map(Model).ok_or_else(|| format!("couldn’t load the model: {}", path.display()))
     }
 
     pub fn language(&mut self, samples: &[f32]) -> Option<String> {
@@ -53,7 +53,7 @@ impl Model {
         // SAFETY: the results stay valid until the next call, and &mut self prevents another call meanwhile.
         unsafe {
             let code = yt_transcribe(m, samples.as_ptr(), samples.len() as c_int, lang.as_ptr());
-            if code != 0 { return Err(format!("받아쓰지 못했어요({code})")); }
+            if code != 0 { return Err(format!("transcription failed ({code})")); }
             Ok((0..whisper_full_n_segments(m)).map(|i| Heard {
                 start: whisper_full_get_segment_t0(m, i) as f64 / 100.0,
                 end: whisper_full_get_segment_t1(m, i) as f64 / 100.0,
@@ -72,7 +72,7 @@ pub const VAD_WINDOW: usize = 512;
 impl Vad {
     pub fn open(path: &Path) -> Result<Vad, String> {
         let c = c_path(path)?;
-        let v = NonNull::new(unsafe { yt_vad_open(c.as_ptr()) }).ok_or_else(|| format!("말을 가려내는 모델을 읽지 못했어요: {}", path.display()))?;
+        let v = NonNull::new(unsafe { yt_vad_open(c.as_ptr()) }).ok_or_else(|| format!("couldn’t load the speech detection model: {}", path.display()))?;
         unsafe { whisper_vad_reset_state(v.as_ptr()) };
         Ok(Vad(v))
     }
@@ -82,7 +82,7 @@ impl Vad {
         let v = self.0.as_ptr();
         // SAFETY: the probabilities stay valid until the next call, and they are copied before that.
         unsafe {
-            if !whisper_vad_detect_speech_no_reset(v, samples.as_ptr(), samples.len() as c_int) { return Err("말을 가려내지 못했어요".into()); }
+            if !whisper_vad_detect_speech_no_reset(v, samples.as_ptr(), samples.len() as c_int) { return Err("speech detection failed".into()); }
             Ok(std::slice::from_raw_parts(whisper_vad_probs(v), whisper_vad_n_probs(v) as usize).to_vec())
         }
     }

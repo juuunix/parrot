@@ -34,7 +34,7 @@ struct Failure: Error {
     init(_ error: Error) { self = error as? Failure ?? Failure(nil) }
     /// What to show the user.
     var shown: (title: String, hint: String) {
-        (reason == "no-model" ? "음성 인식 모델을 먼저 다운로드해 주세요." : title.isEmpty ? "알 수 없는 문제로 추출하지 못했어요" : title, hint)
+        (reason == "no-model" ? L("Download the speech recognition model first.") : title.isEmpty ? L("Couldn’t transcribe this video") : L(title), hint.isEmpty ? "" : L(hint))
     }
 }
 

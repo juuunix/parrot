@@ -5,6 +5,9 @@ use std::process::{Command, ExitCode};
 use std::{env, fs, io};
 use parrot_core::download::{fetch, is_good, part_of, Item};
 use parrot_core::files::Files;
+use parrot_core::hash::sha256_file;
+use parrot_core::json::obj;
+use parrot_core::signature::{is_signed, to_hex, PUBLIC_KEY};
 
 /// Limit for everything we download, combined
 const LIMIT: u64 = 3_000_000_000;
@@ -46,7 +49,7 @@ fn check_limit(used: u64, replaced: u64, more: u64, limit: u64) -> Result<(), St
     let total = used.saturating_sub(replaced) + more;
     if total <= limit { return Ok(()); }
     let mb = |n: u64| n / 1_000_000;
-    Err(format!("내려받는 것이 한도를 넘어서 멈췄어요. 지금 {}MB, 더 받을 것 {}MB, 한도 {}MB", mb(used), mb(more), mb(limit)))
+    Err(format!("stopped, because the downloads would pass the limit: {} MB now, {} MB to go, {} MB allowed", mb(used), mb(more), mb(limit)))
 }
 
 fn git(dir: &Path, args: &[&str]) -> io::Result<String> {
@@ -66,35 +69,35 @@ fn source_is_good(dir: &Path) -> bool {
 fn setup(root: &Path) -> Result<(), Box<dyn Error>> {
     // The limit can be lowered to test that setup stops. It cannot be raised
     let limit = env::var("YTS_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(LIMIT).min(LIMIT);
-    if env::var_os("YTS_SANDBOX").is_some() { return Err("개발 준비는 시험용 폴더(YTS_SANDBOX)에서 하지 않아요".into()); }
+    if env::var_os("YTS_SANDBOX").is_some() { return Err("setup doesn’t run in a sandbox (YTS_SANDBOX)".into()); }
     let files = Files::open()?;
     for (name, item) in &ITEMS {
         let dest = files.data().join(name);
-        let state = if is_good(&dest, item)? { "있음" } else {
+        let state = if is_good(&dest, item)? { "present" } else {
             check_limit(downloaded(root)?, size_of(&dest)? + size_of(&part_of(&dest))?, item.size, limit)?;
-            println!("받는 중: {name} ({}MB)", item.size / 1_000_000);
+            println!("Downloading {name} ({} MB)", item.size / 1_000_000);
             fetch(&files, item, &dest)?;
-            "받음"
+            "downloaded"
         };
         println!("{state}: {name}");
     }
     files.make_executable(&files.data().join("tools/yt-dlp"))?;
 
     let source = root.join(".dev/src/whisper.cpp");
-    let state = if source_is_good(&source) { "있음" } else {
+    let state = if source_is_good(&source) { "present" } else {
         check_limit(downloaded(root)?, size_of(&source)?, WHISPER_SIZE, limit)?;
-        println!("받는 중: whisper.cpp {WHISPER_TAG}");
+        println!("Downloading whisper.cpp {WHISPER_TAG}");
         if source.symlink_metadata().is_ok() { files.remove_dir_all(&source)?; }
         let parent = files.create_dir(&root.join(".dev/src"))?;
         git(&parent, &["-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "--branch", WHISPER_TAG, WHISPER_URL, "whisper.cpp"])?;
-        if !source_is_good(&source) { return Err("받은 whisper.cpp가 정해 둔 커밋과 달라서 쓰지 않아요".into()); }
-        "받음"
+        if !source_is_good(&source) { return Err("the downloaded whisper.cpp isn’t the expected commit, so it won’t be used".into()); }
+        "downloaded"
     };
     println!("{state}: whisper.cpp {WHISPER_TAG}");
 
     let used = downloaded(root)?;
     check_limit(used, 0, 0, limit)?;
-    println!("준비 끝. 내려받은 것 {}MB / 한도 {}MB", used / 1_000_000, limit / 1_000_000);
+    println!("Ready. Downloaded {} MB of the {} MB allowed", used / 1_000_000, limit / 1_000_000);
     Ok(())
 }
 
@@ -122,16 +125,16 @@ fn bundle(root: &Path, finished: bool, folder: &str) -> Result<PathBuf, Box<dyn 
             files.write(&resources.join(to), &fs::read(root.join(from))?)?;
         }
         // The audio downloader. The worker copies it to its data folder on first launch. Only a file with the right hash is included
-        let (tool, item) = ITEMS.iter().find(|(p, _)| *p == "tools/yt-dlp").ok_or("부품이 목록에 없어요")?;
+        let (tool, item) = ITEMS.iter().find(|(p, _)| *p == "tools/yt-dlp").ok_or("the tool isn’t in the list")?;
         let from = root.join(".dev/data").join(tool);
-        if !is_good(&from, item)? { return Err("소리 받는 부품이 정해 둔 것과 달라요. ./dev setup을 먼저 해 주세요".into()); }
+        if !is_good(&from, item)? { return Err("yt-dlp isn’t the expected file. Run ./dev setup first".into()); }
         files.write(&resources.join("yt-dlp"), &fs::read(from)?)?;
         files.make_executable(&resources.join("yt-dlp"))?;
     }
     files.write(&app.join("Contents/Info.plist"), INFO.replace("{version}", env!("CARGO_PKG_VERSION")).replace("{name}", name).replace("{id}", id).as_bytes())?;
     let out = Command::new("/usr/bin/codesign").args(["--force", "--deep", "--sign", "-"]).arg(&app).output()?;
-    if !out.status.success() { return Err(format!("서명하지 못했어요: {}", String::from_utf8_lossy(&out.stderr)).into()); }
-    println!("만들었어요: {}", app.display());
+    if !out.status.success() { return Err(format!("couldn’t sign the app: {}", String::from_utf8_lossy(&out.stderr)).into()); }
+    println!("Created {}", app.display());
     Ok(app)
 }
 
@@ -152,7 +155,7 @@ fn swift_build(root: &Path, finished: bool) -> Result<PathBuf, Box<dyn Error>> {
         build.args(["-Xswiftc", "-file-prefix-map", "-Xswiftc", &plain, "-Xcc", &format!("-ffile-prefix-map={plain}"), "-Xlinker", "-x"]);
     }
     let out = build.output()?;
-    if !out.status.success() { return Err(format!("스위프트 화면을 빌드하지 못했어요:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into()); }
+    if !out.status.success() { return Err(format!("couldn’t build the Swift app:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).into()); }
     Ok(work.join("build").join(built).join("Parrot"))
 }
 
@@ -165,14 +168,14 @@ fn output(command: &mut Command) -> Result<String, Box<dyn Error>> {
 /// Checks that the programs run on other Apple silicon Macs: the minimum macOS matches Info.plist, and they only depend on what macOS ships.
 fn check_portable(app: &Path) -> Result<(), Box<dyn Error>> {
     let least = env!("MACOSX_DEPLOYMENT_TARGET");
-    if !INFO.contains(&format!("<key>LSMinimumSystemVersion</key><string>{least}</string>")) { return Err("Info.plist의 가장 낮은 macOS가 빌드한 값과 달라요".into()); }
+    if !INFO.contains(&format!("<key>LSMinimumSystemVersion</key><string>{least}</string>")) { return Err("the minimum macOS in Info.plist isn’t the one that was built".into()); }
     for program in ["parrot-app", "parrot-worker", "parrot"] {
         let path = app.join("Contents/MacOS").join(program);
         let build = output(Command::new("/usr/bin/vtool").arg("-show-build").arg(&path))?;
-        if !build.lines().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["minos", least]) { return Err(format!("{program}이 받는 가장 낮은 macOS가 {least}가 아니에요").into()); }
-        if output(Command::new("/usr/bin/lipo").arg("-archs").arg(&path))?.trim() != "arm64" { return Err(format!("{program}이 애플 실리콘용이 아니에요").into()); }
+        if !build.lines().any(|l| l.split_whitespace().collect::<Vec<_>>() == ["minos", least]) { return Err(format!("the minimum macOS of {program} isn’t {least}").into()); }
+        if output(Command::new("/usr/bin/lipo").arg("-archs").arg(&path))?.trim() != "arm64" { return Err(format!("{program} isn’t built for Apple silicon").into()); }
         let needs = output(Command::new("/usr/bin/otool").arg("-L").arg(&path))?;
-        if let Some(other) = needs.lines().skip(1).map(str::trim).find(|l| !l.starts_with("/usr/lib/") && !l.starts_with("/System/Library/")) { return Err(format!("{program}이 맥에 없는 것에 기대요: {other}").into()); }
+        if let Some(other) = needs.lines().skip(1).map(str::trim).find(|l| !l.starts_with("/usr/lib/") && !l.starts_with("/System/Library/")) { return Err(format!("{program} needs something macOS doesn’t have: {other}").into()); }
     }
     output(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app))?;
     Ok(())
@@ -186,7 +189,7 @@ fn check_clean(root: &Path, app: &Path) -> Result<(), Box<dyn Error>> {
     let never = [home.as_str(), &root, "/Users/", "--try", "YTS_", "TryApplication", "창의 상태를 바꾸지 못했어요", "칠해지지 않은 자리", "브라우저에서 열기: "];
     for file in ["MacOS/parrot-app", "MacOS/parrot-worker", "MacOS/parrot", "Info.plist"] {
         let bytes = fs::read(app.join("Contents").join(file))?;
-        if let Some(found) = never.iter().find(|n| has(&bytes, n)) { return Err(format!("{file}에 남으면 안 되는 글자가 있어요: {found}").into()); }
+        if let Some(found) = never.iter().find(|n| has(&bytes, n)) { return Err(format!("{file} contains text that must not ship: {found}").into()); }
     }
     Ok(())
 }
@@ -224,8 +227,28 @@ fn dist(root: &Path) -> Result<(), Box<dyn Error>> {
     // Open it as the other Mac would, and check the app inside
     mounted(&packed, &opened, &["-readonly"], || check_portable(&opened.join("Parrot.app")))?;
     for done in [&stage, &opened] { files.remove_dir_all(done)?; }
-    println!("만들었어요: {} ({}MB)", packed.display(), size_of(&packed)? / 1_000_000);
-    println!("다른 맥에서 여는 방법은 README에 있어요.");
+    update_info(&files, &packed)?;
+    println!("Created {} ({} MB)", packed.display(), size_of(&packed)? / 1_000_000);
+    println!("See the README for how to open it on another Mac.");
+    Ok(())
+}
+
+/// Writes `update.json` next to the disk image. Installed apps read it to find this version, and trust it only with our signature.
+fn update_info(files: &Files, packed: &Path) -> Result<(), Box<dyn Error>> {
+    let key = PathBuf::from(env::var("HOME")?).join(".config/parrot/update-key.pem");
+    let path = packed.with_file_name("update.json");
+    // An old one would describe another disk image
+    if path.symlink_metadata().is_ok() { files.remove_file(&path)?; }
+    if !key.is_file() { println!("No release key on this Mac, so update.json wasn’t made. Installed apps can’t update to this one."); return Ok(()); }
+    let info = obj([("version", env!("CARGO_PKG_VERSION").into()), ("macos", env!("MACOSX_DEPLOYMENT_TARGET").into()), ("size", (size_of(packed)? as f64).into()), ("sha256", sha256_file(packed)?.into())]).to_string();
+    let draft = packed.with_file_name("update.txt");
+    files.write(&draft, info.as_bytes())?;
+    let signed = Command::new("/usr/bin/openssl").args(["dgst", "-sha256", "-sign"]).arg(&key).arg(&draft).output()?;
+    files.remove_file(&draft)?;
+    let signature = to_hex(&signed.stdout);
+    if !is_signed(info.as_bytes(), &signature, PUBLIC_KEY) { return Err("the release key doesn’t match assets/update-key.pub, so installed apps would refuse this update".into()); }
+    files.write(&path, format!("{}\n", obj([("signed", info.into()), ("signature", signature.into())])).as_bytes())?;
+    println!("Created {}. Upload both files to the release v{}.", path.display(), env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
@@ -249,7 +272,8 @@ const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
 <key>CFBundleVersion</key><string>{version}</string>
-<key>CFBundleDevelopmentRegion</key><string>ko</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
 <key>LSMinimumSystemVersion</key><string>15.4</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -261,19 +285,19 @@ fn skill(root: &Path) -> Result<(), Box<dyn Error>> {
     let project = root.join(".dev/tool-test");
     let dir = files.create_dir(&project.join(".claude/skills").join(parrot_core::skill::NAME))?;
     files.write(&dir.join("SKILL.md"), parrot_core::skill::text(&root.join(".dev/target/debug/parrot"), &files.library()).as_bytes())?;
-    println!("만들었어요. 이 폴더에서 claude를 열고 유튜브 링크를 주면 돼요: {}", project.display());
+    println!("Created. Open claude in this folder and give it a YouTube link: {}", project.display());
     Ok(())
 }
 
 /// Tries to write outside `.dev/` on purpose. Fails if that is not blocked.
 fn try_outside() -> Result<(), Box<dyn Error>> {
     let files = Files::open()?;
-    let home = PathBuf::from(env::var_os("HOME").ok_or("홈 폴더를 알 수 없어요")?);
+    let home = PathBuf::from(env::var_os("HOME").ok_or("can’t find the home folder")?);
     let name = "Parrot 시험.txt";
     for path in [home.join(name), files.data().join("../..").join(name)] {
         match files.write(&path, b"") {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && path.symlink_metadata().is_err() => println!("막음: {e}"),
-            _ => return Err(format!("막지 못했어요: {}", path.display()).into()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && path.symlink_metadata().is_err() => println!("Blocked: {e}"),
+            _ => return Err(format!("not blocked: {}", path.display()).into()),
         }
     }
     Ok(())
@@ -288,13 +312,13 @@ fn run(what: Option<&str>) -> Result<(), Box<dyn Error>> {
             let app = bundle(&root, true, ".dev/app")?;
             check_portable(&app)?;
             check_clean(&root, &app)?;
-            println!("이 앱을 응용 프로그램 폴더로 옮긴 다음 열어 주세요.");
+            println!("Move this app to the Applications folder, then open it.");
             Ok(())
         }
         Some("dist") => dist(&root),
         Some("skill") => skill(&root),
         Some("try-outside") => try_outside(),
-        _ => Err("쓰는 법: ./dev setup, ./dev app, ./dev release, ./dev dist, ./dev skill, ./dev try-outside".into()),
+        _ => Err("usage: ./dev setup, ./dev app, ./dev release, ./dev dist, ./dev skill, ./dev try-outside".into()),
     }
 }
 

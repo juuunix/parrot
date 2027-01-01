@@ -41,7 +41,7 @@ fn pour(curl: &mut Child, take: &mut dyn FnMut(Option<&[u8]>) -> io::Result<()>)
     extern "C" { fn poll(fds: *mut PollFd, count: u32, timeout: i32) -> i32; }
     const POLLIN: i16 = 1;
     let done: io::Result<()> = (|| {
-        let mut from = curl.stdout.take().ok_or_else(|| io::Error::other("받는 통로가 없어요"))?;
+        let mut from = curl.stdout.take().ok_or_else(|| io::Error::other("no pipe to read the download from"))?;
         let mut buf = vec![0; 1 << 20];
         loop {
             let mut wait = PollFd { fd: from.as_raw_fd(), events: POLLIN, revents: 0 };
@@ -62,11 +62,11 @@ pub fn read(url: &str, most: u64, keep: &mut dyn FnMut() -> bool) -> io::Result<
     let mut curl = Command::new("/usr/bin/curl")
         .args(["-q", "-fsSL", "--proto", PROTOCOLS, "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "60", "--max-filesize", &most.to_string(), "--"])
         .arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let failed = |why: String| io::Error::new(io::ErrorKind::ConnectionAborted, format!("받지 못했어요({why}): {url}"));
+    let failed = |why: String| io::Error::new(io::ErrorKind::ConnectionAborted, format!("download failed ({why}): {url}"));
     let mut text = Vec::new();
     let status = pour(&mut curl, &mut |more| {
         text.extend_from_slice(more.unwrap_or_default());
-        if text.len() as u64 > most { return Err(failed("너무 커요".into())); }
+        if text.len() as u64 > most { return Err(failed("too large".into())); }
         if keep() { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
     })?;
     if status.success() { Ok(text) } else { Err(failed(status.to_string())) }
@@ -112,7 +112,7 @@ pub fn fetch_watched(files: &Files, item: &Item, dest: &Path, keep: &mut dyn FnM
                 // The server can't resume (33, 36) or the file is too large (63): drop the partial file
                 Some(33 | 36 | 63) => { files.remove_file(&part)?; continue; }
                 _ if !status.success() =>
-                    return Err(io::Error::new(io::ErrorKind::ConnectionAborted, format!("다 받지 못했어요({status}). 다시 하면 이어서 받아요: {}", item.url))),
+                    return Err(io::Error::new(io::ErrorKind::ConnectionAborted, format!("download incomplete ({status}). Trying again continues from here: {}", item.url))),
                 _ => {}
             }
         }
@@ -123,7 +123,7 @@ pub fn fetch_watched(files: &Files, item: &Item, dest: &Path, keep: &mut dyn FnM
         }
         files.remove_file(&part)?;
     }
-    Err(io::Error::new(io::ErrorKind::InvalidData, format!("받은 파일이 정해 둔 것과 달라서 쓰지 않아요: {}", item.url)))
+    Err(io::Error::new(io::ErrorKind::InvalidData, format!("the downloaded file isn’t the expected one, so it won’t be used: {}", item.url)))
 }
 
 #[cfg(all(test, not(feature = "installed")))]

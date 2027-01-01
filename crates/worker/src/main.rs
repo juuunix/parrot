@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     let done = match args[..] {
         ["serve"] => server::serve().map_err(|e| e.to_string()),
         ["listen", wav, model, vad, skip, language] => listen::child(Path::new(wav), Path::new(model), Path::new(vad), skip.parse().unwrap_or(0), Some(language).filter(|l| *l != "auto")),
-        _ => Err("이 프로그램은 Parrot이 알아서 켜요. parrot 명령을 써 주세요.".into()),
+        _ => Err("Parrot starts this program by itself. Use the parrot command instead.".into()),
     };
     match done { Ok(()) => ExitCode::SUCCESS, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } }
 }

@@ -6,7 +6,7 @@ A macOS app that turns YouTube videos into text. Paste a link, and Parrot transc
 - **Works without captions:** it listens to the audio itself, using [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 - **Works with Claude Code:** turn on the connection in Settings, then give Claude a link and ask about the video.
 
-The app's interface is in Korean.
+The app is in English and Korean, and follows your Mac's language.
 
 ## Requirements
 
@@ -22,9 +22,11 @@ The app's interface is in Korean.
 ```
 
 1. Open the disk image and drag **Parrot** to the Applications folder.
-2. Open it and click **모델 다운로드** (Download model). This downloads 1.1 GB, once.
+2. Open it and click **Download model**. This downloads 1.1 GB, once.
 
 The app isn't notarized. If macOS blocks it on another Mac, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+Parrot checks GitHub for a new version once a day, and updates when you choose to. You can also check in **Settings**.
 
 ## Where your files are
 
@@ -33,6 +35,13 @@ The app isn't notarized. If macOS blocks it on another Mac, go to **System Setti
 | `~/.parrot/` | Transcripts (you can change this in Settings) |
 | `~/Library/Application Support/Parrot/` | Model, settings, and logs |
 | `~/.claude/skills/parrot/` | Claude Code connection, only while it is on |
+
+## Release
+
+Updates are signed. `./dev key` makes the key once, in `~/.config/parrot/`. Keep a copy: without it, installed apps can't be updated.
+
+1. Raise `version` in `Cargo.toml`, then run `./dev dist`.
+2. Upload the disk image and `update.json` from `.dev/dist/` to a GitHub release tagged `v<version>`.
 
 ## Development
 

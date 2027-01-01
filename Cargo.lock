@@ -4,32 +4,32 @@ version = 4
 
 [[package]]
 name = "parrot"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "parrot-core",
 ]
 
 [[package]]
 name = "parrot-core"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "parrot-shell"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "parrot-core",
 ]
 
 [[package]]
 name = "parrot-worker"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "parrot-core",
 ]
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "parrot-core",
 ]

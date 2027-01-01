@@ -13,6 +13,6 @@ let package = Package(
         .executableTarget(
             name: "Parrot", dependencies: ["CShell"], path: "Sources/Parrot",
             swiftSettings: installed ? [.define("INSTALLED")] : [],
-            linkerSettings: [.unsafeFlags(["-L\(lib)"]), .linkedLibrary("parrot_shell")]),
+            linkerSettings: [.unsafeFlags(["-L\(lib)"]), .linkedLibrary("parrot_shell"), .linkedFramework("Security")]),
     ]
 )

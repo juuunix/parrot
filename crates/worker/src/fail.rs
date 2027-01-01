@@ -18,32 +18,32 @@ macro_rules! reasons {
 }
 
 reasons! {
-    NotYoutube "not-youtube" "E-01" "유튜브 영상 링크만 넣을 수 있어요." "";
-    Playlist "playlist" "E-01" "영상 링크를 하나씩 넣어 주세요." "";
-    Live "live" "E-01" "방송이 끝나고 영상이 올라오면 다시 넣어 주세요." "";
-    Private "private" "E-02" "비공개 영상이라 받을 수 없어요" "영상을 올린 사람이 공개하면 다시 해 볼 수 있어요.";
-    Removed "removed" "E-02" "없는 영상이에요" "지워졌거나 링크가 잘못됐을 수 있어요.";
-    Login "login" "E-03" "로그인해야 볼 수 있는 영상이라 받지 않아요" "";
-    Country "country" "E-04" "이 나라에서는 볼 수 없게 막아 둔 영상이에요" "";
-    Blocked "blocked" "E-05" "유튜브가 지금은 받지 못하게 막고 있어요" "시간이 지난 다음 다시 해 볼 수 있어요.";
-    Offline "offline" "E-06" "인터넷에 연결할 수 없어요" "연결을 확인하고 다시 해 주세요.";
-    Unreadable "unreadable" "E-07" "유튜브 방식이 바뀌어서 지금은 받을 수 없어요" "소리 받는 부품의 새 버전이 나오면 될 거예요. 며칠 뒤에 다시 해 주세요.";
-    Empty "empty" "E-08" "이 영상에는 추출할 말이 없어요" "";
-    Crashed "crashed" "E-09" "추출하다가 문제가 생겼어요" "다른 앱을 몇 개 끄고 다시 해 주세요. 추출한 데까지는 남아 있어요.";
-    NoSpace "no-space" "E-10" "맥에 저장 공간이 모자라요. 2GB쯤 비운 다음 다시 해 주세요." "";
-    NoLibrary "no-library" "E-11" "보관함 폴더를 찾을 수 없어요." "";
-    BadFolder "bad-folder" "E-11" "이 폴더에는 쓸 수 없어요. 다른 폴더를 골라 주세요." "";
-    Locked "locked" "E-11" "보관함 폴더를 바꿀 수 없어요. Finder에서 폴더의 권한을 확인해 주세요." "";
-    NoModel "no-model" "E-12" "Parrot 앱을 열어서 모델을 먼저 받아 주세요." "";
-    NotFound "not-found" "E-13" "보관함에 없는 영상이에요." "";
-    BadFile "bad-file" "E-18" "글 파일을 읽을 수 없어요." "";
-    NotWaiting "not-waiting" "E-13" "목록에 없는 영상이에요." "";
-    Dropped "dropped" "E-13" "앱에서 추출을 그만뒀어요." "";
-    AppOnly "app-only" "E-14" "앱에서만 할 수 있는 일이에요." "";
-    BadRequest "bad-request" "E-14" "일꾼이 모르는 부탁이에요. 앱을 새 버전으로 바꾼 다음 다시 해 주세요." "";
-    Mismatch "mismatch" "E-16" "받은 파일이 이상해서 쓰지 않았어요. 다시 받아 주세요." "";
-    Unknown "unknown" "E-14" "알 수 없는 문제로 추출하지 못했어요" "";
-    Replaced "replaced" "E-15" "새 버전으로 바뀌고 있어요." "";
+    NotYoutube "not-youtube" "E-01" "Only YouTube video links work here." "";
+    Playlist "playlist" "E-01" "Add one video link at a time." "";
+    Live "live" "E-01" "Add this again once the stream has ended and the video is up." "";
+    Private "private" "E-02" "This video is private" "You can try again if the owner makes it public.";
+    Removed "removed" "E-02" "This video doesn’t exist" "It may have been removed, or the link may be wrong.";
+    Login "login" "E-03" "This video needs a sign-in, so Parrot can’t get it" "";
+    Country "country" "E-04" "This video is blocked in your country" "";
+    Blocked "blocked" "E-05" "YouTube is refusing downloads right now" "Try again after a while.";
+    Offline "offline" "E-06" "No internet connection" "Check your connection and try again.";
+    Unreadable "unreadable" "E-07" "This video can’t be downloaded right now" "YouTube changed something. Try again in a few days, once the downloader is updated.";
+    Empty "empty" "E-08" "There’s no speech to transcribe in this video" "";
+    Crashed "crashed" "E-09" "Something went wrong while transcribing" "Quit a few other apps and try again. What’s been transcribed so far is kept.";
+    NoSpace "no-space" "E-10" "Your Mac is low on storage. Free up about 2 GB and try again." "";
+    NoLibrary "no-library" "E-11" "Can’t find the library folder." "";
+    BadFolder "bad-folder" "E-11" "Parrot can’t write to this folder. Choose another one." "";
+    Locked "locked" "E-11" "Can’t change the library folder. Check its permissions in Finder." "";
+    NoModel "no-model" "E-12" "Open the Parrot app and download the model first." "";
+    NotFound "not-found" "E-13" "This video isn’t in your library." "";
+    BadFile "bad-file" "E-18" "Can’t read the transcript file." "";
+    NotWaiting "not-waiting" "E-13" "This video isn’t in the list." "";
+    Dropped "dropped" "E-13" "Transcription was stopped in the app." "";
+    AppOnly "app-only" "E-14" "This can only be done in the app." "";
+    BadRequest "bad-request" "E-14" "The background worker doesn’t know this request. Update the app and try again." "";
+    Mismatch "mismatch" "E-16" "The downloaded file was damaged, so it wasn’t used. Download it again." "";
+    Unknown "unknown" "E-14" "Couldn’t transcribe this video" "";
+    Replaced "replaced" "E-15" "Switching to the new version." "";
 }
 
 impl Why {
@@ -98,6 +98,31 @@ mod tests {
     fn every_reason_can_be_written_and_read_back() {
         for &w in Why::ALL { assert_eq!(Why::from_key(w.key()), w); }
         assert_eq!(Why::from_key("모르는 이유"), Why::Unknown);
-        assert_eq!(Why::Crashed.to_json().str("message"), Some("추출하다가 문제가 생겼어요. 다른 앱을 몇 개 끄고 다시 해 주세요. 추출한 데까지는 남아 있어요."));
+        assert_eq!(Why::Crashed.to_json().str("message"), Some("Something went wrong while transcribing. Quit a few other apps and try again. What’s been transcribed so far is kept."));
+    }
+
+    #[test]
+    fn every_message_has_a_korean_translation() {
+        let korean = include_str!("../../../swift/Sources/Parrot/Korean.swift");
+        for &w in Why::ALL {
+            let (title, hint) = w.words();
+            for text in [title, hint] { assert!(text.is_empty() || korean.contains(&format!("\n    \"{text}\": ")), "{text}"); }
+        }
+    }
+
+    #[test]
+    fn every_text_in_the_app_has_a_korean_translation() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../swift/Sources/Parrot");
+        let korean = std::fs::read_to_string(app.join("Korean.swift")).unwrap();
+        let mut seen = 0;
+        for file in [&app, &app.join("App")].into_iter().flat_map(|d| std::fs::read_dir(d).unwrap()).map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "swift")) {
+            for part in std::fs::read_to_string(&file).unwrap().split("L(\"").skip(1) {
+                let (text, rest) = part.split_once('"').unwrap();
+                let key = if rest.starts_with(", in: \"menu\"") { format!("menu/{text}") } else { text.to_string() };
+                assert!(korean.contains(&format!("\n    \"{key}\": ")), "{key} in {}", file.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 100, "{seen}");
     }
 }

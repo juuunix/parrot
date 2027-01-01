@@ -22,7 +22,7 @@ final class RootView: Box {
     private let mainPaper = Box(background: Color.paper)
     /// The sidebar area (0 to 300) when folded. Hidden when unfolded so that the glass and gray show.
     private let foldPaper = Box(background: Color.paper)
-    private let foldButton = IconButton(.side, label: "목록 접기", color: Color.onControl)
+    private let foldButton = IconButton(.side, label: L("Hide sidebar"), color: Color.onControl)
     private let mark = Label()
     private let top = DragStrip(), corner = DragStrip()
     private(set) var folded = false
@@ -91,13 +91,14 @@ final class RootView: Box {
         folded = yes
         side.folded = yes
         main.folded = yes
-        foldButton.label = yes ? "목록 펴기" : "목록 접기"
+        foldButton.label = yes ? L("Show sidebar") : L("Hide sidebar")
         foldButton.toolTip = "\(foldButton.label) (⌃⌘S)"
         foldButton.setAccessibilityExpanded(!yes)
         foldButton.showsHover = !yes
         // Set the frame directly. If macOS animates it (allowsImplicitAnimation), it moves the scroll view step by step,
         // and those steps do not run while the window is covered, which leaves the main pane at its old position.
         layoutNow()
+        foldButton.checkHover()
         main.layoutSubtreeIfNeeded()
         // When folding, the sidebar area turns white at once.
         foldPaper.alphaValue = yes ? 1 : 0

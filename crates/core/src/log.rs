@@ -38,7 +38,7 @@ impl Log {
             .and_then(|_| self.files.append(&path))
             // One write call, so lines from several programs don't mix
             .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
-        if let Err(e) = done { eprintln!("로그를 남기지 못했어요: {e}"); }
+        if let Err(e) = done { eprintln!("couldn’t write the log: {e}"); }
     }
 }
 

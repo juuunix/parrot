@@ -121,7 +121,7 @@ pub fn child(wav: &Path, model: &Path, vad: &Path, skip: usize, language: Option
     let Some(&first) = parts.first() else { return Ok(()) };
 
     let mut model = Model::open(model)?;
-    let language = match language { Some(l) => l.to_string(), None => model.language(&read(&wav, first.0, first.1)?).ok_or("언어를 알아내지 못했어요")? };
+    let language = match language { Some(l) => l.to_string(), None => model.language(&read(&wav, first.0, first.1)?).ok_or("couldn’t detect the language")? };
     tell(News::Language(language.clone()))?;
 
     let mut hear = |a: f64, b: f64| -> Result<Vec<Heard>, String> {
@@ -147,8 +147,8 @@ pub fn run(files: &Files, wav: &Path, skip: usize, language: Option<&str>, stop:
     command.arg("listen").arg(wav).arg(files.data().join(MODEL.0)).arg(files.data().join(VAD.0)).arg(skip.to_string()).arg(language.unwrap_or("auto"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut run = stop.spawn(&mut command)?;
-    let out = BufReader::new(run.child.stdout.take().expect("파이프"));
-    let mut errors = run.child.stderr.take().expect("파이프");
+    let out = BufReader::new(run.child.stdout.take().expect("pipe"));
+    let mut errors = run.child.stderr.take().expect("pipe");
     let errors = std::thread::spawn(move || {
         let mut all = Vec::new();
         let _ = errors.read_to_end(&mut all);
@@ -160,10 +160,10 @@ pub fn run(files: &Files, wav: &Path, skip: usize, language: Option<&str>, stop:
         let line = match lines.recv_timeout(longest_silence()) {
             Ok(line) => line?,
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => { run.kill(); return fail(Why::Crashed, "오랫동안 답이 없어요"); }
+            Err(RecvTimeoutError::Timeout) => { run.kill(); return fail(Why::Crashed, "no answer for a long time"); }
         };
-        let Some(heard) = Json::parse(&line).ok().as_ref().and_then(News::from_json) else { return fail(Why::Crashed, "계산이 이상한 말을 했어요") };
-        if matches!(heard, News::Speech { seconds, .. } if seconds < LEAST_SPEECH) { return fail(Why::Empty, "말이 거의 없어요"); }
+        let Some(heard) = Json::parse(&line).ok().as_ref().and_then(News::from_json) else { return fail(Why::Crashed, "the transcriber sent something unreadable") };
+        if matches!(heard, News::Speech { seconds, .. } if seconds < LEAST_SPEECH) { return fail(Why::Empty, "almost no speech"); }
         if !news(heard)? { return Ok(false); }
     }
     let status = run.wait()?;

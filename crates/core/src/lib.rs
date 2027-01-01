@@ -10,5 +10,6 @@ pub mod lang;
 pub mod link;
 pub mod log;
 pub mod model;
+pub mod signature;
 pub mod skill;
 pub mod time;

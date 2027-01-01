@@ -148,7 +148,7 @@ impl Tool {
             // If we were stopped while trying it, keep the download and try it again next time
             if stop.is_stopped() { return Err(io::ErrorKind::Interrupted.into()); }
             self.files.remove_file(&fresh)?;
-            return Err(io::Error::other(format!("새 버전이 켜지지 않아요: {version}")));
+            return Err(io::Error::other(format!("the new version doesn’t start: {version}")));
         }
         // Save the previous version, then swap in one step, so there is always a usable downloader
         let prev = self.dir().join("yt-dlp.prev");
@@ -163,13 +163,13 @@ impl Tool {
     /// Finds the macOS file in the release info. Only accepts files from the official release page with a published hash.
     fn newest(&self, news: &[u8]) -> io::Result<Newest> {
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
-        let news = std::str::from_utf8(news).ok().and_then(|t| Json::parse(t).ok()).ok_or_else(|| bad("새 버전 소식을 읽지 못했어요"))?;
+        let news = std::str::from_utf8(news).ok().and_then(|t| Json::parse(t).ok()).ok_or_else(|| bad("couldn’t read the release info"))?;
         let version = news.str("tag_name").unwrap_or("").to_string();
-        let asset = news.get("assets").and_then(Json::as_arr).and_then(|a| a.iter().find(|a| a.str("name") == Some(NAME))).ok_or_else(|| bad("맥에서 쓰는 파일이 없어요"))?;
-        let sha256 = asset.str("digest").and_then(|d| d.strip_prefix("sha256:")).filter(|d| d.len() == 64).ok_or_else(|| bad("공개된 해시가 없어요"))?.to_string();
+        let asset = news.get("assets").and_then(Json::as_arr).and_then(|a| a.iter().find(|a| a.str("name") == Some(NAME))).ok_or_else(|| bad("no file for macOS"))?;
+        let sha256 = asset.str("digest").and_then(|d| d.strip_prefix("sha256:")).filter(|d| d.len() == 64).ok_or_else(|| bad("no published hash"))?.to_string();
         let (url, size) = (asset.str("browser_download_url").unwrap_or("").to_string(), asset.num("size").unwrap_or(0.0) as u64);
-        if self.pretend.is_none() && !url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/") { return Err(bad("공식 배포 자리가 아니에요")); }
-        if size == 0 || size > BIGGEST { return Err(bad("크기가 이상해요")); }
+        if self.pretend.is_none() && !url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/") { return Err(bad("not the official download address")); }
+        if size == 0 || size > BIGGEST { return Err(bad("unexpected size")); }
         Ok(Newest { version, url, sha256, size })
     }
 }

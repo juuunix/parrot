@@ -48,11 +48,11 @@ impl Work<'_> {
     fn note(&self, job: &Job, kind: &str, record: Json) { self.log.write(Level::Info, kind, &job.request, record); }
 
     pub fn run(&self, job: &Job, progress: &mut Progress) -> Result<PathBuf, Fail> {
-        if self.files.free_space(self.files.data())? < NEED_SPACE { return fail(Why::NoSpace, "2GB가 남아 있지 않아요"); }
+        if self.files.free_space(self.files.data())? < NEED_SPACE { return fail(Why::NoSpace, "less than 2 GB free"); }
         let wav = self.sound(job, progress)?;
         let heard = self.listen(job, &wav, progress)?;
         let segments: Vec<_> = heard.parts.into_iter().flat_map(|p| p.segments).collect();
-        if segments.iter().all(|s| s.text.is_empty()) { return fail(Why::Empty, "받아쓴 글이 없어요"); }
+        if segments.iter().all(|s| s.text.is_empty()) { return fail(Why::Empty, "no text came out"); }
         let paras = text::paragraphs(&segments, job.video.seconds);
         self.stop.check()?;
         self.save(job, &heard.language, &paras)
@@ -149,7 +149,7 @@ impl Work<'_> {
                     Ok(true)
                 }
                 News::Part(index, part) => {
-                    if index != heard.parts.len() { return fail(Why::Crashed, "조각의 순서가 어긋났어요"); }
+                    if index != heard.parts.len() { return fail(Why::Crashed, "chunks out of order"); }
                     self.jobs.add_part(&job.video.id, index, &part)?;
                     let chars: usize = part.segments.iter().map(|s| s.text.chars().count()).sum();
                     self.note(job, "part.finished", obj([("index", index.into()), ("start", part.start.into()), ("end", part.end.into()), ("chars", chars.into()), ("elapsedMs", (begin.elapsed().as_millis() as u64).into())]));

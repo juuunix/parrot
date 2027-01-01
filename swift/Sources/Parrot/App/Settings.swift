@@ -6,7 +6,7 @@ extension App {
     private func placeOf(_ path: String) -> String {
         let inHome = !home.isEmpty && (path == home || path.hasPrefix(home + "/"))
         let rest = (inHome ? String(path.dropFirst(home.count)) : path).split(separator: "/").map(String.init)
-        return ((inHome ? ["홈 폴더"] : []) + rest).joined(separator: " › ")
+        return ((inHome ? [L("Home")] : []) + rest).joined(separator: " › ")
     }
 
     func loadSetup() async { if let r = try? await ask("setup.status", with: "state") { putSetup(Setup(r)) } }
@@ -43,17 +43,17 @@ extension App {
     }
 
     /// The reason and the button to show when the model is not being downloaded. No reason if the download was never started.
-    func modelStop(_ what: String = "", kind: Button.Kind = .primary, size: Button.Size = .note) -> (why: String?, button: Button) {
+    func modelStop(naming: Bool = false, kind: Button.Kind = .primary, size: Button.Size = .note) -> (why: String?, button: Button) {
         let v = setup!, stopped = v.state == "stopped", bad = stopped && ["no-space", "mismatch"].contains(v.failure?.reason ?? "")
         var b: Button!
-        b = Button(bad ? "다시 시도" : stopped ? "이어서 다운로드" : "\(what)다운로드 · \(Words.giga(v.size))", kind: kind, size: size) { self.getModel(b) }
-        return (bad ? v.failure?.title : stopped ? "다운로드가 중단됐어요. 이어서 받을 수 있어요." : nil, b)
+        b = Button(bad ? L("Retry") : stopped ? L("Resume download") : naming ? L("Download model · {0}", Words.giga(v.size)) : L("Download · {0}", Words.giga(v.size)), kind: kind, size: size) { self.getModel(b) }
+        return (bad ? v.failure?.shown.title : stopped ? L("The download stopped. You can pick up where it left off.") : nil, b)
     }
 
     private func modelBar() -> Bar {
         let bar = Bar()
         bar.value = setup.map { $0.got / $0.size } ?? 0
-        bar.setAccessibilityLabel("모델 다운로드")
+        bar.setAccessibilityLabel(L("Model download"))
         return bar
     }
     private func metaLabel(_ s: String) -> Label {
@@ -67,10 +67,10 @@ extension App {
 
     private func modelRow() -> SettingRow {
         SettingRow { [unowned self] in
-            let v = setup!, name = "음성 인식 모델"
+            let v = setup!, name = L("Speech recognition model")
             if v.state == "ready" {
                 let models = v.models.map { "\($0.name) · \(Words.giga($0.size))" }.joined(separator: ", ")
-                return .init(name: name, right: metaLabel("준비됨"), small: TextStyle.small.string(models, color: Color.muted))
+                return .init(name: name, right: metaLabel(L("Ready")), small: TextStyle.small.string(models, color: Color.muted))
             }
             if v.state == "downloading" { return .init(name: name, right: metaLabel(gotText(v)), wide: modelBar()) }
             let (why, button) = modelStop(size: .sheet)
@@ -79,7 +79,7 @@ extension App {
     }
     private func folderRow() -> SettingRow {
         SettingRow { [unowned self] in
-            .init(name: "보관함 폴더", right: Button("변경", size: .sheet) { self.pickFolder() }, small: TextStyle.small.string(placeOf(setup?.library ?? ""), color: Color.muted))
+            .init(name: L("Library folder"), right: Button(L("Change"), size: .sheet) { self.pickFolder() }, small: TextStyle.small.string(placeOf(setup?.library ?? ""), color: Color.muted))
         }
     }
 
@@ -94,8 +94,8 @@ extension App {
         let draw = { [unowned self, weak body, weak act] in
             guard let body, let act, body.superview != nil || body.window == nil, let v = setup else { return }
             let now = v.state == "downloading"
-            let stop = now ? nil : modelStop("모델 ", kind: .setup, size: .center)
-            body.setText(now ? "모델을 다운로드하고 있어요." : stop?.why ?? "스크립트를 추출하려면 음성 인식 모델이 필요해요.", color: stop?.why != nil ? Color.error : Color.muted)
+            let stop = now ? nil : modelStop(naming: true, kind: .setup, size: .center)
+            body.setText(now ? L("Downloading the model.") : stop?.why ?? L("You need the speech recognition model to transcribe videos."), color: stop?.why != nil ? Color.error : Color.muted)
             act.removeAll()
             if now {
                 let bar = modelBar(), l = metaLabel(gotText(v))
@@ -117,9 +117,9 @@ extension App {
         // If the state hasn't arrived yet, open once it has
         if setup == nil { Task { await loadSetup(); if setup != nil { openSettings() } }; return }
         refused = false
-        let box = root.sheet("설정")
+        let box = root.sheet(L("Settings"))
         box.bottomPad = 8
-        let head = SpillBox(), title = Label(TextStyle.app.string("설정", color: Color.text)), close = IconButton(.stop, label: "닫기") { box.close() }
+        let head = SpillBox(), title = Label(TextStyle.app.string(L("Settings"), color: Color.text)), close = IconButton(.stop, label: L("Close")) { box.close() }
         head.add(title, close)
         head.onLayout = { h in
             let s = title.size()
@@ -128,7 +128,7 @@ extension App {
         }
         box.topPad = 20
         box.add(head, below: 12) { _ in 32 }
-        let rows = [folderRow(), connectRow(), modelRow()]
+        let rows = [folderRow(), connectRow(), modelRow(), updateRow()]
         for r in rows { box.add(r) { r.height($0) } }
         liveRows += rows.map { r in (r, { r.redraw() }) }
         // Read the connection state after the sheet is up. Its dialog can't open over the settings
@@ -141,13 +141,13 @@ extension App {
     func changeLibrary(_ path: String) {
         if path == setup?.library { return }
         let set = { [self] (move: Bool) in
-            if move { toast("스크립트를 옮기고 있어요.", stay: true) }
+            if move { toast(L("Moving transcripts…"), stay: true) }
             Task {
                 do {
                     let r = try await ask("library.set", ["path": path, "move": move])
                     let moved = Int(r.num("moved") ?? 0), left = Int(r.num("left") ?? 0)
-                    let rest = left > 0 ? " \(left)개는 지우지 못해서 예전 폴더에도 남아 있어요." : ""
-                    toast(moved == 0 ? "보관함 폴더를 바꿨어요." : "스크립트 \(moved)개를 새 폴더로 옮겼어요.\(rest)")
+                    let rest = left == 0 ? "" : " " + (left == 1 ? L("1 couldn’t be deleted, so it’s still in the old folder too.") : L("{0} couldn’t be deleted, so they’re still in the old folder too.", "\(left)"))
+                    toast(moved == 0 ? L("Library folder changed.") : (moved == 1 ? L("Moved 1 transcript to the new folder.") : L("Moved {0} transcripts to the new folder.", "\(moved)")) + rest)
                     // Transcripts left in the old folder are not in the new library. Close the open one rather than report it as deleted
                     // A file without a link is identified by its path, so after a move it has to be picked again
                     switch open {
@@ -163,10 +163,10 @@ extension App {
         // Transcripts kept aside as unsaved move to the new library whichever folder is picked
         let n = library?.filter { !$0.unsaved }.count ?? 0
         if n == 0 { set(false); return }
-        let box = root.sheet("보관함 폴더 바꾸기")
-        box.title("지금 있는 스크립트 \(n)개를 새 폴더로 옮길까요?"); box.text(placeOf(path))
-        box.row([Button("취소", size: .sheet) { box.close() },
-                 Button("그대로 두고 바꾸기", size: .sheet) { box.close(); set(false) },
-                 Button("옮기기", kind: .primary, size: .sheet) { box.close(); set(true) }])
+        let box = root.sheet(L("Change library folder"))
+        box.title(n == 1 ? L("Move your transcript to the new folder?") : L("Move your {0} transcripts to the new folder?", "\(n)")); box.text(placeOf(path))
+        box.row([Button(L("Cancel"), size: .sheet) { box.close() },
+                 Button(L("Leave them"), size: .sheet) { box.close(); set(false) },
+                 Button(L("Move"), kind: .primary, size: .sheet) { box.close(); set(true) }])
     }
 }

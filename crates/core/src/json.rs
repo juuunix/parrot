@@ -22,7 +22,7 @@ pub struct JsonError {
 
 impl fmt::Display for JsonError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "JSON {}번째 바이트: {}", self.at, self.what)
+        write!(f, "JSON byte {}: {}", self.at, self.what)
     }
 }
 
@@ -55,7 +55,7 @@ impl Json {
         let mut p = Parser { text, at: 0 };
         let value = p.value(0)?;
         p.space();
-        if p.at < text.len() { return Err(p.err("값 뒤에 글자가 더 있다")); }
+        if p.at < text.len() { return Err(p.err("extra text after the value")); }
         Ok(value)
     }
 }
@@ -116,7 +116,7 @@ impl Parser<'_> {
     fn eat(&mut self, c: u8) -> bool { let ok = self.peek() == Some(c); self.at += usize::from(ok); ok }
 
     fn value(&mut self, depth: usize) -> Result<Json, JsonError> {
-        if depth > MAX_DEPTH { return Err(self.err("너무 깊다")); }
+        if depth > MAX_DEPTH { return Err(self.err("nested too deeply")); }
         self.space();
         match self.peek() {
             Some(b'{') => {
@@ -127,10 +127,10 @@ impl Parser<'_> {
                 if self.eat(b'}') { return Ok(Json::Obj(items)); }
                 loop {
                     self.space();
-                    if self.peek() != Some(b'"') { return Err(self.err("이름이 와야 한다")); }
+                    if self.peek() != Some(b'"') { return Err(self.err("expected a name")); }
                     let key = self.string()?;
                     self.space();
-                    if !self.eat(b':') { return Err(self.err("':'가 와야 한다")); }
+                    if !self.eat(b':') { return Err(self.err("expected ':'")); }
                     let value = self.value(depth + 1)?;
                     match index.get(&key) {
                         Some(&i) => { let slot: &mut (String, Json) = &mut items[i]; slot.1 = value; }
@@ -138,7 +138,7 @@ impl Parser<'_> {
                     }
                     self.space();
                     if self.eat(b'}') { return Ok(Json::Obj(items)); }
-                    if !self.eat(b',') { return Err(self.err("','나 '}'가 와야 한다")); }
+                    if !self.eat(b',') { return Err(self.err("expected ',' or '}'")); }
                 }
             }
             Some(b'[') => {
@@ -150,7 +150,7 @@ impl Parser<'_> {
                     items.push(self.value(depth + 1)?);
                     self.space();
                     if self.eat(b']') { return Ok(Json::Arr(items)); }
-                    if !self.eat(b',') { return Err(self.err("','나 ']'가 와야 한다")); }
+                    if !self.eat(b',') { return Err(self.err("expected ',' or ']'")); }
                 }
             }
             Some(b'"') => self.string().map(Json::Str),
@@ -162,7 +162,7 @@ impl Parser<'_> {
                         return Ok(value);
                     }
                 }
-                Err(self.err("값이 와야 한다"))
+                Err(self.err("expected a value"))
             }
         }
     }
@@ -170,7 +170,7 @@ impl Parser<'_> {
     fn digits(&mut self) -> Result<(), JsonError> {
         let start = self.at;
         while matches!(self.peek(), Some(b'0'..=b'9')) { self.at += 1; }
-        if start == self.at { Err(self.err("숫자가 와야 한다")) } else { Ok(()) }
+        if start == self.at { Err(self.err("expected a digit")) } else { Ok(()) }
     }
 
     fn number(&mut self) -> Result<Json, JsonError> {
@@ -185,7 +185,7 @@ impl Parser<'_> {
         }
         match self.text[start..self.at].parse::<f64>() {
             Ok(n) if n.is_finite() => Ok(Json::Num(n)),
-            _ => Err(self.err("숫자가 너무 크다")),
+            _ => Err(self.err("number too large")),
         }
     }
 
@@ -200,24 +200,24 @@ impl Parser<'_> {
                 Some(b'"') => { self.at += 1; return Ok(out); }
                 Some(b'\\') => {
                     self.at += 1;
-                    let c = self.peek().ok_or_else(|| self.err("글자가 끝나지 않았다"))?;
+                    let c = self.peek().ok_or_else(|| self.err("string never ends"))?;
                     self.at += 1;
                     out.push(match c {
                         b'"' => '"', b'\\' => '\\', b'/' => '/',
                         b'b' => '\u{8}', b'f' => '\u{c}', b'n' => '\n', b'r' => '\r', b't' => '\t',
                         b'u' => self.unicode()?,
-                        _ => return Err(self.err("모르는 '\\' 표시")),
+                        _ => return Err(self.err("unknown escape")),
                     });
                 }
-                Some(_) => return Err(self.err("글자 안에 제어 문자가 있다")),
-                None => return Err(self.err("글자가 끝나지 않았다")),
+                Some(_) => return Err(self.err("control character in a string")),
+                None => return Err(self.err("string never ends")),
             }
         }
     }
 
     fn hex(&mut self) -> Result<u32, JsonError> {
         let part = self.text.as_bytes().get(self.at..self.at + 4).filter(|p| p.iter().all(u8::is_ascii_hexdigit));
-        let part = part.ok_or_else(|| self.err("16진수 네 자리가 와야 한다"))?;
+        let part = part.ok_or_else(|| self.err("expected four hex digits"))?;
         let n = part.iter().fold(0, |n, &b| n * 16 + (b as char).to_digit(16).unwrap_or(0));
         self.at += 4;
         Ok(n)

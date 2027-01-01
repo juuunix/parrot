@@ -118,6 +118,11 @@ class Pressable: Box {
     }
     override func mouseEntered(with e: NSEvent) { hovered = true; refresh() }
     override func mouseExited(with e: NSEvent) { hovered = false; refresh() }
+    /// Forgets the hover after the control has moved away from under the mouse. macOS doesn't report that as an exit.
+    func checkHover() {
+        guard hovered, let window, !bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+        hovered = false; refresh()
+    }
     override func mouseDown(with e: NSEvent) { guard isEnabled else { return }; pressed = true; refresh() }
     override func mouseUp(with e: NSEvent) {
         guard pressed else { return }
@@ -240,7 +245,7 @@ final class IconButton: Pressable {
     let image: IconView
     /// True while its More menu is open.
     var open = false { didSet { refresh() } }
-    var showsHover = true
+    var showsHover = true { didSet { refresh() } }
 
     init(_ icon: Icon, label: String, color: NSColor = Color.muted, onPress: (() -> Void)? = nil) {
         image = IconView(icon, color: color, stroke: 1.5)
@@ -422,10 +427,10 @@ final class FieldEditor: NSTextView {
     override func menu(for e: NSEvent) -> NSMenu? {
         let chosen = selectedRange().length > 0, m = NSMenu()
         if chosen {
-            m.addItem(withTitle: "오려두기", action: #selector(cut(_:)), keyEquivalent: "")
-            m.addItem(withTitle: "복사", action: #selector(copy(_:)), keyEquivalent: "")
+            m.addItem(withTitle: L("Cut"), action: #selector(cut(_:)), keyEquivalent: "")
+            m.addItem(withTitle: L("Copy"), action: #selector(copy(_:)), keyEquivalent: "")
         }
-        if NSPasteboard.general.string(forType: .string) != nil { m.addItem(withTitle: "붙여넣기", action: #selector(paste(_:)), keyEquivalent: "") }
+        if NSPasteboard.general.string(forType: .string) != nil { m.addItem(withTitle: L("Paste"), action: #selector(paste(_:)), keyEquivalent: "") }
         return m.items.isEmpty ? nil : m
     }
 }

@@ -52,28 +52,33 @@ final class RingView: NSView {
 @MainActor
 final class ToastView: Box {
     let button: TextButton?
+    /// Another choice, to the left of the button.
+    let second: TextButton?
     private let text = Label()
     let said: String
     private(set) var hovering = false
     private var area: NSTrackingArea?
-    init(_ string: String, label: String?, ring: Bool, act: (() -> Void)?, hide: @escaping () -> Void) {
+    init(_ string: String, label: String?, ring: Bool, act: (() -> Void)?, second other: (String, () -> Void)? = nil, hide: @escaping () -> Void) {
         said = string
+        second = other.map { o in TextButton(o.0, ring: false) { hide(); o.1() } }
         button = label.flatMap { l in l.isEmpty ? nil : TextButton(l, ring: ring) { hide(); act?() } }
         super.init(frame: .zero)
         background = Color.text; radius = Radius.m
         floatShadow(self)
         text.text = TextStyle.control.string(string, color: Color.paper)
         addSubview(text)
-        if let button { addSubview(button); button.scope = string }
+        for b in [second, button].compactMap({ $0 }) { addSubview(b); b.scope = string }
         setAccessibilityRole(.group)
     }
     required init?(coder: NSCoder) { fatalError() }
     func fit(max width: CGFloat) {
-        let bw = button.map { $0.frame.width + 16 } ?? 0
+        let buttons = [second, button].compactMap { $0 }
+        let bw = buttons.reduce(0) { $0 + $1.frame.width } + (buttons.isEmpty ? 0 : 16) + (buttons.count > 1 ? 4 : 0)
         let s = text.size(width: width - 32 - bw)
         setFrameSize(NSSize(width: s.width + 32 + bw, height: max(s.height, button?.frame.height ?? 0) + 20))
         text.frame = NSRect(x: 16, y: (frame.height - s.height) / 2, width: s.width, height: s.height)
-        button?.frame.origin = NSPoint(x: 16 + s.width + 16, y: (frame.height - (button?.frame.height ?? 0)) / 2)
+        var x = 16 + s.width + 16
+        for b in buttons { b.frame.origin = NSPoint(x: x, y: (frame.height - b.frame.height) / 2); x += b.frame.width + 4 }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -205,7 +210,7 @@ final class MenuView: Box {
         background = Color.field; radius = Radius.l
         layer?.borderColor = Color.line.cgColor; layer?.borderWidth = 1
         floatShadow(self)
-        setAccessibilityRole(.menu); setAccessibilityLabel("더 보기")
+        setAccessibilityRole(.menu); setAccessibilityLabel(L("More"))
         var y: CGFloat = 6
         for e in entries {
             guard let (title, act) = e else {
@@ -294,7 +299,8 @@ final class SettingRow: Box {
         add(line, name, small)
         [right, more, wide].compactMap { $0 }.forEach(addSubview)
         needsLayout = true
-        superview?.needsLayout = true
+        // The row may be taller now, and the dialog around the card is what places the rows
+        superview?.superview?.needsLayout = true
     }
 
     /// Heights of the name line, the description line and the bottom line.

@@ -18,7 +18,7 @@ pub fn only_write_in(dev: &Path) -> io::Result<()> {
     DONE.get_or_init(|| {
         // If our parent already has this sandbox, it can't be applied again. Keep the inherited one
         if std::env::var_os(INHERITED).is_some_and(|v| v == dev.as_os_str()) && outside_is_blocked(dev) { return Ok(()); }
-        let dev_text = dev.to_str().filter(|s| !s.contains(['"', '\\'])).ok_or("프로젝트 폴더 이름에 쓸 수 없는 글자가 있어요")?;
+        let dev_text = dev.to_str().filter(|s| !s.contains(['"', '\\'])).ok_or("the project folder name has a character that can’t be used")?;
         // Leave macOS's temp area (/private/var/folders) writable. GPU work and the UI fail without it
         let profile = format!("(version 1)(allow default)(deny user-preference-write)\
             (deny file-write* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/Applications\") (subpath \"/private/tmp\"))\
@@ -30,7 +30,7 @@ pub fn only_write_in(dev: &Path) -> io::Result<()> {
             if sandbox_init(profile.as_ptr(), 0, &mut error) != 0 {
                 let why = if error.is_null() { String::new() } else { CStr::from_ptr(error).to_string_lossy().into_owned() };
                 if !error.is_null() { sandbox_free_error(error); }
-                return Err(format!("시험용 보호를 걸지 못해서 멈췄어요: {why}"));
+                return Err(format!("stopped, because the development sandbox couldn’t start: {why}"));
             }
         }
         std::env::set_var(INHERITED, dev);

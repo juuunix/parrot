@@ -5,10 +5,12 @@
 mod bridge;
 mod connect;
 mod settings;
+mod update;
 
 use bridge::{Bridge, Event};
 use connect::Connection;
 use settings::Settings;
+use update::Update;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,7 +20,7 @@ use parrot_core::json::{obj, Json};
 use parrot_core::link::{url_of, video_id};
 use parrot_core::log::{request_id, Level, Log};
 
-struct Shell { files: Files, settings: Mutex<Settings>, bridge: OnceLock<Arc<Bridge>>, failures: AtomicU32 }
+struct Shell { files: Files, settings: Mutex<Settings>, bridge: OnceLock<Arc<Bridge>>, update: OnceLock<Arc<Update>>, failures: AtomicU32 }
 
 static SHELL: OnceLock<Shell> = OnceLock::new();
 
@@ -66,7 +68,7 @@ pub extern "C" fn parrot_open() -> *mut c_char {
         Ok(files)
     });
     match opened {
-        Ok(files) => { let _ = SHELL.set(Shell { settings: Mutex::new(Settings::open(&files)), files, bridge: OnceLock::new(), failures: AtomicU32::new(0) }); std::ptr::null_mut() }
+        Ok(files) => { let _ = SHELL.set(Shell { settings: Mutex::new(Settings::open(&files)), files, bridge: OnceLock::new(), update: OnceLock::new(), failures: AtomicU32::new(0) }); std::ptr::null_mut() }
         Err(e) => give(e.to_string()),
     }
 }
@@ -75,14 +77,17 @@ pub extern "C" fn parrot_open() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn parrot_start(on_event: extern "C" fn(*const c_char)) {
     let Some(shell) = SHELL.get() else { return };
-    shell.bridge.get_or_init(|| Bridge::start(shell.files.clone(), move |event| {
+    let tell = move |event| {
         let json = match event {
             Event::Link(tries) => obj([("event", "link".into()), ("tries", tries.into())]),
             Event::News(name, data) => obj([("event", "news".into()), ("name", name.into()), ("data", data)]),
             Event::Answer(id, result, error) => obj([("event", "answer".into()), ("id", id.into()), ("result", result), ("error", error)]),
         };
         if let Ok(line) = CString::new(json.to_string()) { on_event(line.as_ptr()); }
-    }));
+    };
+    shell.bridge.get_or_init(|| Bridge::start(shell.files.clone(), tell));
+    let update = shell.update.get_or_init(|| Update::new(shell.files.clone(), move |view| tell(Event::News("update.changed".into(), view)))).clone();
+    std::thread::spawn(move || update.tidy());
 }
 
 /// Sends a request to the worker, which defines method and params. The answer arrives at `on_event`.
@@ -122,13 +127,13 @@ impl Shell {
         let connection = Connection { files: &self.files, settings: &settings, parrot: std::env::current_exe().unwrap_or_default().with_file_name("parrot") };
         // Current state of the connection. `failed` if what was just tried didn't work
         let view = |did: &str, done: std::io::Result<()>| {
-            if let Err(e) = &done { eprintln!("연결을 바꾸지 못했어요: {e}"); }
+            if let Err(e) = &done { eprintln!("couldn’t change the connection: {e}"); }
             connection.view(if done.is_ok() { did } else { "failed" })
         };
         let path = |p: PathBuf| Json::from(p.to_string_lossy().into_owned());
         match word("do") {
             "paths" => obj([("data", path(self.files.data().to_path_buf())), ("home", std::env::var("HOME").unwrap_or_default().into()), ("font", path(font())),
-                ("skill", path(self.files.skills().join(parrot_core::skill::NAME))), ("installed", cfg!(feature = "installed").into())]),
+                ("skill", path(self.files.skills().join(parrot_core::skill::NAME))), ("version", parrot_core::client::version().into()), ("installed", cfg!(feature = "installed").into())]),
             "connection" => view("", Ok(())),
             "connect" => view("on", connection.turn_on(word("mark"))),
             "disconnect" => view("off", connection.turn_off()),
@@ -138,6 +143,13 @@ impl Shell {
             "copied" => obj([("short", fresh_link(&settings, word("text")).into())]),
             "setting.get" => obj([("value", settings.get(word("name")).unwrap_or(Json::Null))]),
             "setting.set" => { settings.set(word("name"), ask.get("value").cloned().unwrap_or(Json::Null)); Json::Null }
+            // Updating the app. How it goes arrives as `update.changed`
+            "update.look" | "update.get" | "update.stop" | "update.swap" => {
+                if let Some(u) = self.update.get() {
+                    match word("do") { "update.look" => u.look(), "update.get" => u.get(), "update.stop" => u.stop(), _ => u.swap(ask.get("front") == Some(&Json::Bool(true))) }
+                }
+                Json::Null
+            }
             // The newest log file
             "newest-log" => {
                 let logs = std::fs::read_dir(self.files.data().join("logs")).into_iter().flatten().flatten().map(|e| e.path());

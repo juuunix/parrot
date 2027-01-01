@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn run(cmd: &mut Command) {
-    let status = cmd.status().unwrap_or_else(|e| panic!("{cmd:?}: {e}. cmake가 있어야 해요"));
-    assert!(status.success(), "whisper.cpp를 빌드하지 못했어요: {cmd:?}");
+    let status = cmd.status().unwrap_or_else(|e| panic!("{cmd:?}: {e}. CMake is required"));
+    assert!(status.success(), "couldn’t build whisper.cpp: {cmd:?}");
 }
 
 fn main() {
@@ -14,7 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=whisper");
     println!("cargo:rerun-if-changed={}", source.join("CMakeLists.txt").display());
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
-    assert!(source.join("CMakeLists.txt").is_file(), "먼저 ./dev setup을 실행해 주세요");
+    assert!(source.join("CMakeLists.txt").is_file(), "run ./dev setup first");
 
     // CMake fails if the project folder was moved or copied, because it remembers the old path. Start over
     let old = std::fs::read_to_string(out.join("CMakeCache.txt")).unwrap_or_default();

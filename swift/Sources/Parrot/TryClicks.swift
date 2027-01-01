@@ -52,11 +52,11 @@ final class Hand {
                                          context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseUp ? 0 : 1) else { return }
         NSApp.postEvent(e, atStart: false)
     }
-    /// Presses, waits for `hold`, and releases. The hand slips by `slip`.
-    func click(_ p: NSPoint, hold: Double, slip: CGFloat = 0) async {
+    /// Presses, waits for `hold`, and releases. The hand slips by `slip` to the side and `down` toward the next row.
+    func click(_ p: NSPoint, hold: Double, slip: CGFloat = 0, down: CGFloat = 0) async {
         post(.leftMouseDown, p); await Hand.rest(hold)
-        let q = NSPoint(x: p.x + slip, y: p.y)
-        if slip != 0 { post(.leftMouseDragged, q) }
+        let q = NSPoint(x: p.x + slip, y: p.y - down)
+        if slip != 0 || down != 0 { post(.leftMouseDragged, q) }
         post(.leftMouseUp, q)
     }
 
@@ -135,7 +135,7 @@ final class Hand {
 
     // ── Clicking list rows ──
     /// Clicks `n` times and reports how many clicks were made and how many got a reaction. Rests for `gap` between clicks.
-    func list(_ n: Int, hold: (Double, Double), gap: (Double, Double), kind: String = "l:") async -> String {
+    func list(_ n: Int, hold: (Double, Double), gap: (Double, Double), kind: String = "l:", slide: (Double, Double) = (0, 0)) async -> String {
         var pressed = 0, reacted = 0, late = 0, right = 0, run = 0, longest = 0, waits: [Double] = [], lost: [String: Int] = [:]
         redraws = 0
         for _ in 0..<n {
@@ -145,7 +145,7 @@ final class Hand {
             let id = Hand.name(row), before = opened.count, hit = root.hitTest(p).map { String(describing: type(of: $0)) } ?? "없음"
             pressed += 1
             let begin = CACurrentMediaTime(), h = random(hold.0, hold.1), home = row.convert(row.bounds, to: nil), drawn = redraws
-            await click(p, hold: h)
+            await click(p, hold: h, slip: 0, down: random(slide.0, slide.1))
             // A click that macOS delivers late because it is busy is not lost. Wait up to 3 seconds and count it separately
             func came() -> Bool { opened.count > before && opened[before...].contains(id) }
             var ok = await until(60, came)
@@ -211,7 +211,7 @@ final class Hand {
         churn(o["churn"] ?? "none", every: Double(o["every"] ?? "") ?? 100)
         let head = "[\(what) \(rest)]"
         switch what {
-        case "list": print(head, await list(n, hold: hold, gap: gap, kind: o["kind"] ?? "l:"))
+        case "list": print(head, await list(n, hold: hold, gap: gap, kind: o["kind"] ?? "l:", slide: pair("slide", (0, 0))))
         case "fold": print(head, await folds(n))
         case "edge": print(head, await edge())
         case "again": print(head, await again(n, gap: gap.0))
@@ -239,7 +239,7 @@ final class Hand {
         case "redo": closeAll(); app.tryAskRedo()
         case "undo": closeAll(); app.tryUndo("휴지통으로 옮겼어요.")
         case "toast": closeAll(); app.toast("스크립트가 준비됐어요", "보기") {}
-        case "known": closeAll(); if let s = app.library?.last { await app.openScript(s, note: "이미 추출한 영상이에요.") }
+        case "known": closeAll(); if let s = app.library?.last { await app.tryKnown(s) }
         case "job": closeAll(); if let j = app.jobs.first, key != "j:" + j.videoId { app.tryOpenJob(j.videoId) }
         default: break
         }

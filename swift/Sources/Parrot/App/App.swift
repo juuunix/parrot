@@ -18,7 +18,7 @@ final class App {
     var jobParts: JobParts?
     var searching = 0, opening = 0
     /// The transcript the user clicked and we are still reading. The UI keeps showing the previous one until it is ready.
-    var reading: (key: String, since: CFTimeInterval, note: String, words: String, para: Int?)?
+    var reading: (key: String, since: CFTimeInterval, words: String, para: Int?)?
     /// Which list request this is, and which answer the UI last used. Keeps a late, older answer from replacing a newer list.
     var listAsked = 0, listShown = 0, jobsAsked = 0, jobsShown = 0
     /// How many times events have changed the job list. If it changed after a request was sent, that answer is stale.
@@ -32,6 +32,10 @@ final class App {
     var wasEdited = false, refused = false
     var drawnOnce = false
     var findTimer: Timer?, toastTimer: Timer?
+    /// The new version, if any. `updateWanted` is on from when the user chooses to update until it is done or canceled.
+    var update = UpdateInfo(), updateWanted = false, updateOffering = false, updateTold = false, updateAsked = false
+    var updateTimer: Timer?
+    weak var updateBar: Bar?
     /// The notice about opening a transcript. Cleared when the user picks something else, or it would seem to be about the new pick.
     var waitToast: ToastView?
     var waitTurn = 0
@@ -50,13 +54,15 @@ final class App {
     var reveal: (String) -> Void = { _ in }
     var copy: (String) -> Void = { _ in }
     var pickFolder: () -> Void = {}
+    var openReleases: () -> Void = {}
+    var quit: () -> Void = {}
 
-    static let loading = "영상 불러오는 중 · 0%"
+    static let loading = L("Loading video · {0}%", "0")
 
     init(root: RootView) {
         self.root = root
         // Show placeholders until the list loads for the first time
-        side.list.set([.section("보관함")] + (0..<4).map { .loading($0) })
+        side.list.set([.section(L("Library"))] + (0..<4).map { .loading($0) })
         side.link.onInput = { [unowned self] in say("") }
         side.link.onPaste = { [unowned self] in check() }
         side.link.onEnter = { [unowned self] in
@@ -128,13 +134,13 @@ final class App {
             if !side.link.isEnabled { return }
             // If the sidebar is folded the user is reading, so only show a toast
             if root.folded {
-                toast("복사해 둔 유튜브 링크가 있어요.", "영상 보기") { self.check(asks: true) }
+                toast(L("You copied a YouTube link."), L("View video")) { self.check(asks: true) }
                 return
             }
             // Put the cursor there so Enter can check and start it
             side.link.focus()
             if first { check(asks: true); return }
-            say("복사해 둔 링크예요. Enter를 누르면 추출해요.")
+            say(L("This is the link you copied. Press Enter to transcribe it."))
         }
     }
 
@@ -156,6 +162,7 @@ final class App {
         let o = data as? Obj ?? [:]
         switch name {
         case "setup.changed": putSetup(Setup(o))
+        case "update.changed": putUpdate(UpdateInfo(o))
         case "library.changed":
             Task { await loadLibrary() }
             refreshThumbs()
@@ -181,7 +188,7 @@ final class App {
     /// Says that a transcript is ready. If the user was watching that video, the screen changing is enough.
     private func tellDone(_ id: String, _ title: String, watching: Bool) {
         if !isSeen() { notify(id, title); return }
-        if !watching { toast("스크립트가 준비됐어요 · \(title)", "보기") { self.openId(id) } }
+        if !watching { toast(L("Transcript ready · {0}", title), L("View")) { self.openId(id) } }
     }
 
     func job(_ id: String) -> Job? { jobs.first { $0.videoId == id } }
@@ -224,11 +231,11 @@ final class App {
         case .check(let c)?: body = checkView(c)
         case .refused(let f)?: body = center(f.shown.title, f.shown.hint)
         case .job(let o)? where shown != nil: body = jobView(shown!, o)
-        case .gone?: body = center("", "이 스크립트가 보관함에서 없어졌어요. 휴지통을 확인해 보세요.")
+        case .gone?: body = center("", L("This transcript is no longer in your library. Check the Trash."))
         default:
             if let v = setup, !v.ready { body = setupView() }
-            else if library?.isEmpty == true && jobs.isEmpty && !lost { body = center("첫 스크립트를 추출해 볼까요?", "유튜브에서 영상 링크를 복사한 다음 왼쪽 위 칸에 넣어 주세요.") }
-            else if library != nil { body = center("", "스크립트를 골라 주세요.") }
+            else if library?.isEmpty == true && jobs.isEmpty && !lost { body = center(L("Ready for your first transcript?"), L("Copy a video link from YouTube and paste it in the box at the top left.")) }
+            else if library != nil { body = center("", L("Choose a transcript.")) }
         }
         (body as? ReadBody)?.inset = main.sidePad
         main.show(body)
@@ -252,7 +259,8 @@ final class App {
     #if !INSTALLED
     /// (dev) Opens the screen of a running job, to try text on it.
     func tryOpenJob(_ id: String) { openJob(id) }
-    func tryUndo(_ text: String) { toastUndo(text) {} }
+    func tryUndo(_ text: String) { toastTimed(text, L("Undo")) {} }
+    func tryKnown(_ s: ScriptInfo) async { await openKnown(s, L("This video is already transcribed.")) }
     func tryAskStop() { askStop("없는 영상") }
     func tryAskRedo() { if let s = library?.last { askRedo(s) } }
     func tryWrite(_ paras: [Para]) { guard let parts = jobParts else { return }; parts.latest = paras; if !parts.writing { writeOn(parts) } }

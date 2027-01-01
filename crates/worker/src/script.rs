@@ -18,8 +18,8 @@ fn one_line(s: &str) -> String { s.split(|c: char| c.is_whitespace() || c.is_con
 
 pub fn render(v: &Video, language: &str, written: &str, paras: &[Para]) -> String {
     let mut out = format!("# {}\n\n", one_line(&v.title));
-    for (name, value) in [("채널", one_line(&v.channel)), ("링크", url_of(&v.id)), ("영상 길이", clock(v.seconds)),
-        ("올라온 날", v.uploaded.clone()), ("받아쓴 날", written.to_string()), ("언어", lang::name(language).to_string())] {
+    for (name, value) in [("Channel", one_line(&v.channel)), ("Link", url_of(&v.id)), ("Length", clock(v.seconds)),
+        ("Uploaded", v.uploaded.clone()), ("Transcribed", written.to_string()), ("Language", lang::name(language).to_string())] {
         let _ = writeln!(out, "- {name}: {value}");
     }
     for p in paras { let _ = write!(out, "\n[{}] {}\n", clock(p.at), one_line(&p.text)); }
@@ -60,13 +60,14 @@ pub fn parse(text: &str) -> Script {
         if let Some(title) = line.strip_prefix("# ") { if s.title.is_empty() { s.title = title.trim().to_string(); } continue; }
         let Some((name, value)) = line.strip_prefix("- ").and_then(|l| l.split_once(':')) else { continue };
         let value = value.trim();
+        // Transcripts made before Parrot spoke English have Korean names
         match name.trim() {
-            "채널" => s.channel = value.into(),
-            "링크" => s.id = video_id(value).ok(),
-            "영상 길이" => s.seconds = seconds_of(value).unwrap_or(0.0),
-            "올라온 날" => s.uploaded = value.into(),
-            "받아쓴 날" => s.written = value.into(),
-            "언어" => s.language = value.into(),
+            "Channel" | "채널" => s.channel = value.into(),
+            "Link" | "링크" => s.id = video_id(value).ok(),
+            "Length" | "영상 길이" => s.seconds = seconds_of(value).unwrap_or(0.0),
+            "Uploaded" | "올라온 날" => s.uploaded = value.into(),
+            "Transcribed" | "받아쓴 날" => s.written = value.into(),
+            "Language" | "언어" => s.language = value.into(),
             _ => {}
         }
     }
@@ -161,14 +162,14 @@ pub fn place(folder: &Path, v: &Video) -> io::Result<PathBuf> {
             _ => {}
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("같은 이름의 다른 파일이 있어요: {stem}")))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("another file has the same name: {stem}")))
 }
 
 /// Swaps the file in once it is fully written. The old transcript goes to the Trash, so the user's edits are never lost.
 /// `old` is where this video's transcript is now. If the user renamed it, that name is kept.
 pub fn save(files: &Files, folder: &Path, v: &Video, text: &str, old: Option<&Path>) -> io::Result<PathBuf> {
     let path = match old.filter(|p| p.parent() == Some(folder)) { Some(p) => p.to_path_buf(), None => place(folder, v)? };
-    let fresh = folder.join(format!(".{}.새 글", v.id));
+    let fresh = folder.join(format!(".{}.new", v.id));
     files.write(&fresh, text.as_bytes())?;
     if path.symlink_metadata().is_ok() {
         if let Err(e) = files.trash(&path) { let _ = files.remove_file(&fresh); return Err(e); }
@@ -186,14 +187,14 @@ mod tests {
     #[test]
     fn looks_like_the_document() {
         let text = render(&v("UWq0icuSTnw", "뇌의 미래와\n인공 자아"), "ko", "2026-12-27", &[Para { at: 17.9, text: "제가 준비한".into() }, Para { at: 3725.0, text: "(말 없음)".into() }]);
-        assert_eq!(text, "# 뇌의 미래와 인공 자아\n\n- 채널: 채널 이름\n- 링크: https://www.youtube.com/watch?v=UWq0icuSTnw\n- 영상 길이: 30:03\n- 올라온 날: 2016-06-08\n- 받아쓴 날: 2026-12-27\n- 언어: 한국어\n\n[00:17] 제가 준비한\n\n[1:02:05] (말 없음)\n");
+        assert_eq!(text, "# 뇌의 미래와 인공 자아\n\n- Channel: 채널 이름\n- Link: https://www.youtube.com/watch?v=UWq0icuSTnw\n- Length: 30:03\n- Uploaded: 2016-06-08\n- Transcribed: 2026-12-27\n- Language: Korean\n\n[00:17] 제가 준비한\n\n[1:02:05] (말 없음)\n");
     }
 
     #[test]
     fn reads_back_what_it_wrote_and_what_people_changed() {
         let paras = vec![Para { at: 17.0, text: "제가 [준비한] 내용".into() }, Para { at: 3725.0, text: "(말 없음)".into() }];
         let s = parse(&render(&v("UWq0icuSTnw", "[특강] 뇌: 미래"), "ko", "2026-12-27", &paras));
-        assert_eq!(s, Script { head: Head { id: Some("UWq0icuSTnw".into()), title: "[특강] 뇌: 미래".into(), channel: "채널 이름".into(), seconds: 1803.0, uploaded: "2016-06-08".into(), written: "2026-12-27".into(), language: "한국어".into() }, paras });
+        assert_eq!(s, Script { head: Head { id: Some("UWq0icuSTnw".into()), title: "[특강] 뇌: 미래".into(), channel: "채널 이름".into(), seconds: 1803.0, uploaded: "2016-06-08".into(), written: "2026-12-27".into(), language: "Korean".into() }, paras });
         let s = parse("\u{feff}[00:05] 첫 줄\r\n이어진 줄\r\n\r\n[99:99:99] 끝\n[1:2:3:4] 시간이 아님\n- 링크: 뒤에 나온 것");
         assert_eq!((s.head.id, s.paras.len(), s.paras[0].text.as_str()), (None, 2, "첫 줄\n이어진 줄"));
         for odd in ["", "#", "- 링크", "- 링크: 이상함", "[", "[:]", "[1:]", "[99999999999999999999:1] x", "\u{0}"] { assert!(parse(odd).paras.is_empty(), "{odd:?}"); }
@@ -249,5 +250,14 @@ mod tests {
         // A file the user put there is not overwritten
         files.write(&files.library().join("메모.md"), "내 메모".as_bytes()).unwrap();
         assert_eq!(put(&v("ggggggggggg", "메모"), ""), "메모 (ggggggggggg).md");
+    }
+
+    #[test]
+    fn reads_transcripts_with_korean_details() {
+        let old = "# 강연\n\n- 채널: 채널 이름\n- 링크: https://www.youtube.com/watch?v=UWq0icuSTnw\n- 영상 길이: 30:03\n- 올라온 날: 2016-06-08\n- 받아쓴 날: 2026-12-27\n- 언어: 한국어\n\n[00:17] 말\n";
+        let new = "# 강연\n\n- Channel: 채널 이름\n- Link: https://www.youtube.com/watch?v=UWq0icuSTnw\n- Length: 30:03\n- Uploaded: 2016-06-08\n- Transcribed: 2026-12-27\n- Language: 한국어\n\n[00:17] 말\n";
+        let s = parse(old);
+        assert_eq!((s.head.seconds, s.head.channel.as_str()), (1803.0, "채널 이름"));
+        assert_eq!(s, parse(new));
     }
 }

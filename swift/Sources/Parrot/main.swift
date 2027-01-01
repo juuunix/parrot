@@ -56,6 +56,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
         window.makeFirstResponder(nil)
         Shell.shared.start()
         ready = true
+        app.watchUpdates()
         if let id = clicked { clicked = nil; noticeClicked(id) } else { lookAtCopied(first: true) }
         #if !INSTALLED
         if let steps = trying { Task { await Try(delegate: self).run(steps) } }
@@ -134,6 +135,18 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
             #endif
             board.clearContents(); board.setString(text, forType: .string)
         }
+        app.openReleases = { [unowned self] in
+            #if !INSTALLED
+            if trying != nil { print("받는 곳 열기"); return }
+            #endif
+            if let u = URL(string: "https://github.com/juuunix/parrot/releases/latest") { NSWorkspace.shared.open(u) }
+        }
+        app.quit = { [unowned self] in
+            #if !INSTALLED
+            if trying != nil { print("앱 끄기"); return }
+            #endif
+            NSApp.terminate(nil)
+        }
         app.pickFolder = { [unowned self] in pickFolder() }
         app.isSeen = { [unowned self] in
             #if !INSTALLED
@@ -145,7 +158,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
             #if !INSTALLED
             if trying != nil { print("맥 알림: 스크립트가 준비됐어요 / \(title)"); return }
             #endif
-            send(id, "스크립트가 준비됐어요", title)
+            send(id, L("Transcript ready"), title)
         }
         app.onDrawn = { [unowned self] in unveil() }
     }
@@ -217,7 +230,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
         #endif
         let panel = NSOpenPanel()
         panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
-        panel.prompt = "고르기"; panel.message = "스크립트를 모아 둘 폴더를 골라 주세요."
+        panel.prompt = L("Choose"); panel.message = L("Choose a folder for your transcripts.")
         panel.beginSheetModal(for: window) { [weak self] done in if done == .OK, let path = panel.url?.path { self?.app.picked(path) } }
     }
     #if !INSTALLED
@@ -260,7 +273,7 @@ func makeMenu() -> NSMenu {
         for (name, act, key) in items {
             if name.isEmpty { menu.addItem(.separator()); continue }
             let item = NSMenuItem(title: name, action: act, keyEquivalent: key)
-            if name == "다른 앱 가리기" { item.keyEquivalentModifierMask = [.command, .option] }
+            if name == L("Hide Others") { item.keyEquivalentModifierMask = [.command, .option] }
             menu.addItem(item)
         }
         let holder = NSMenuItem()
@@ -268,12 +281,12 @@ func makeMenu() -> NSMenu {
         bar.addItem(holder)
         return menu
     }
-    _ = add("Parrot", [("Parrot에 관하여", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("", nil, ""),
-                       ("Parrot 가리기", #selector(NSApplication.hide(_:)), "h"), ("다른 앱 가리기", #selector(NSApplication.hideOtherApplications(_:)), "h"), ("모두 보기", #selector(NSApplication.unhideAllApplications(_:)), ""), ("", nil, ""),
-                       ("Parrot 종료", #selector(NSApplication.terminate(_:)), "q")])
-    _ = add("편집", [("실행 취소", Selector(("undo:")), "z"), ("다시 실행", Selector(("redo:")), "Z"), ("", nil, ""),
-                     ("오려두기", #selector(NSText.cut(_:)), "x"), ("복사", #selector(NSText.copy(_:)), "c"), ("붙여넣기", #selector(NSText.paste(_:)), "v"), ("모두 선택", #selector(NSText.selectAll(_:)), "a")])
-    NSApp.windowsMenu = add("윈도우", [("최소화", #selector(NSWindow.performMiniaturize(_:)), "m"), ("확대/축소", #selector(NSWindow.performZoom(_:)), ""), ("윈도우 닫기", #selector(NSWindow.performClose(_:)), "w")])
+    _ = add("Parrot", [(L("About Parrot"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("", nil, ""),
+                       (L("Hide Parrot"), #selector(NSApplication.hide(_:)), "h"), (L("Hide Others"), #selector(NSApplication.hideOtherApplications(_:)), "h"), (L("Show All"), #selector(NSApplication.unhideAllApplications(_:)), ""), ("", nil, ""),
+                       (L("Quit Parrot"), #selector(NSApplication.terminate(_:)), "q")])
+    _ = add(L("Edit"), [(L("Undo", in: "menu"), Selector(("undo:")), "z"), (L("Redo"), Selector(("redo:")), "Z"), ("", nil, ""),
+                     (L("Cut"), #selector(NSText.cut(_:)), "x"), (L("Copy"), #selector(NSText.copy(_:)), "c"), (L("Paste"), #selector(NSText.paste(_:)), "v"), (L("Select All"), #selector(NSText.selectAll(_:)), "a")])
+    NSApp.windowsMenu = add(L("Window"), [(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"), (L("Zoom"), #selector(NSWindow.performZoom(_:)), ""), (L("Close Window"), #selector(NSWindow.performClose(_:)), "w")])
     return bar
 }
 

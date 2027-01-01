@@ -232,21 +232,25 @@ enum Words {
 
     static func length(_ seconds: Double) -> String {
         if seconds <= 0 { return "" }
-        if seconds < 60 { return "\(Int(seconds.rounded()))초" }
+        if seconds < 60 { return L("{0} sec", "\(Int(seconds.rounded()))") }
         let m = Int((seconds / 60).rounded())
-        return m < 60 ? "\(m)분" : "\(m / 60)시간\(m % 60 > 0 ? " \(m % 60)분" : "")"
+        return m < 60 ? L("{0} min", "\(m)") : m % 60 == 0 ? L("{0} hr", "\(m / 60)") : L("{0} hr {1} min", "\(m / 60)", "\(m % 60)")
     }
 
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     static func day(_ d: String) -> String {
         let ok = d.count == 10 && d.enumerated().allSatisfy { i, c in (i == 4 || i == 7) ? c == "-" : c.isASCII && c.isNumber }
-        return ok ? d.replacingOccurrences(of: "-", with: ".") : ""
+        guard ok else { return "" }
+        if inKorean { return d.replacingOccurrences(of: "-", with: ".") }
+        let p = d.split(separator: "-").compactMap { Int($0) }
+        return (1...12).contains(p[1]) ? "\(months[p[1] - 1]) \(p[2]), \(p[0])" : ""
     }
 
     static func dots(_ parts: String?...) -> String { parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
 
     static func url(_ id: String, at: Double? = nil) -> String { "https://www.youtube.com/watch?v=\(id)" + (at.map { "&t=\(Int($0.rounded(.down)))s" } ?? "") }
 
-    static func giga(_ n: Double) -> String { String(format: "%.1fGB", n / 1e9) }
+    static func giga(_ n: Double) -> String { L("{0} GB", String(format: "%.1f", n / 1e9)) }
 
     /// Picks the Korean subject particle by whether the word ends in a consonant. If it does not end in Korean, both forms are shown.
     static func josa(_ word: String) -> String {

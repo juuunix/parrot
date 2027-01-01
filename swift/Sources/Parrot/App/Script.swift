@@ -3,20 +3,19 @@ import AppKit
 
 extension App {
     /// When opened from a search result, words is what was searched for and para is the index of the paragraph to center.
-    func openScript(_ s: ScriptInfo, stay: Bool = false, note: String = "", words: String = "", para: Int? = nil) async {
+    func openScript(_ s: ScriptInfo, stay: Bool = false, words: String = "", para: Int? = nil) async {
         let key = s.key
         // A transcript the user clicked comes first
         if stay, reading != nil { return }
         if !stay, case .script(let o)? = open, o.key == key {
             leave()
-            let wanted = note.isEmpty ? o.note : note
-            if o.note != wanted || o.words != words { o.note = wanted; o.words = words; drawMain() }
+            if o.words != words { o.words = words; drawMain() }
             showPara(para)
             return
         }
         // If this transcript is already being read, wait for that answer. Reading anew on every click would keep it from opening while clicks come faster than answers
         if !stay, let now = reading, now.key == key, CACurrentMediaTime() - now.since < 10 {
-            reading = (key, now.since, note.isEmpty ? now.note : note, words, para)
+            reading = (key, now.since, words, para)
             return
         }
         opening += 1
@@ -24,7 +23,7 @@ extension App {
         if !stay {
             // If this is a repeat request because the first took too long, carry on with the same wait and notice
             let same = reading?.key == key
-            reading = (key, CACurrentMediaTime(), note, words, para)
+            reading = (key, CACurrentMediaTime(), words, para)
             if !same { endWait(); watchWait() }
         }
         let r: Obj
@@ -37,15 +36,15 @@ extension App {
         // Drop the answer if something else was picked meanwhile. If the same transcript was requested twice, the first answer wins
         if stay ? mine != opening : reading?.key != key { return }
         if !stay { opening += 1; endWait() }
-        var keep = (note: note, words: words), para = para
-        if !stay, let now = reading { keep = (now.note, now.words); para = now.para }
+        var words = words, para = para
+        if !stay, let now = reading { words = now.words; para = now.para }
         reading = nil
         if stay && !isOpenScript(key) { return }
         // If the user started renaming meanwhile, it is read again when they finish
         if stay && (main.body as? ReadBody)?.editor != nil { return }
         let back = stay ? place() : nil
-        if stay, case .script(let o)? = open { keep = (o.note, o.words) }
-        open = .script(OpenScript(key: key, script: Script(info: ScriptInfo(r), paragraphs: Para.list(r)), note: keep.note, words: keep.words))
+        if stay, case .script(let o)? = open { words = o.words }
+        open = .script(OpenScript(key: key, script: Script(info: ScriptInfo(r), paragraphs: Para.list(r)), words: words))
         drawLists(); drawMain()
         if stay { back?(); return }
         main.scrollTop = 0
@@ -81,16 +80,16 @@ extension App {
         let s = o.script, body = ReadBody(title: s.info.title, words: o.words)
         // Copying swaps only the icon for a moment; the button keeps its size
         var copyButton: IconButton!
-        copyButton = IconButton(.copy, label: "복사") { [unowned self] in
+        copyButton = IconButton(.copy, label: L("Copy")) { [unowned self] in
             copy(wholeText(s))
-            copyButton.image.icon = .check; copyButton.label = "복사했어요"
+            copyButton.image.icon = .check; copyButton.label = L("Copied")
             copyTimer?.invalidate()
             copyTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { _ in
-                MainActor.assumeIsolated { copyButton.image.icon = .copy; copyButton.label = "복사" }
+                MainActor.assumeIsolated { copyButton.image.icon = .copy; copyButton.label = L("Copy") }
             }
         }
         var more: IconButton!
-        more = IconButton(.more, label: "더 보기") { [unowned self] in openMenu(more, o) }
+        more = IconButton(.more, label: L("More")) { [unowned self] in openMenu(more, o) }
         body.tools = [copyButton] + (s.info.videoId.map { [youtubeIcon($0)] } ?? []) + [more]
         body.setMeta(Words.dots(s.info.channel, Words.length(s.info.seconds), Words.day(s.info.written)))
         body.text.videoId = s.info.videoId
@@ -116,11 +115,11 @@ extension App {
     private func openMenu(_ button: IconButton, _ o: OpenScript) {
         if menu != nil { closeMenu(); return }
         let s = o.script.info
-        var items: [(String, () -> Void)?] = [("이름 변경", { self.rename(o) }), ("파일 보기", { self.reveal(o.script.info.path) })]
+        var items: [(String, () -> Void)?] = [(L("Rename"), { self.rename(o) }), (L("Show file"), { self.reveal(o.script.info.path) })]
         // Without a link we don't know the video, so it can't be transcribed again
-        if s.videoId != nil { items.append(("다시 추출", { self.askRedo(o.script.info) })) }
+        if s.videoId != nil { items.append((L("Transcribe again"), { self.askRedo(o.script.info) })) }
         // nil is a separator
-        items += [nil, ("삭제", { self.trash(o.script.info) })]
+        items += [nil, (L("Delete"), { self.trash(o.script.info) })]
         let box = MenuView(items)
         box.onClose = { [unowned self] back in closeMenu(back: back) }
         // Place it below the toolbar, aligned with its right end
@@ -140,14 +139,13 @@ extension App {
 
     func redo(_ s: ScriptInfo, model: String?) {
         guard let id = s.videoId else { return }
-        if jobs.contains(where: { $0.videoId == id && $0.redo && $0.state != "failed" }) { toast("이미 목록에 있는 영상이에요."); return }
+        if jobs.contains(where: { $0.videoId == id && $0.redo && $0.state != "failed" }) { toast(L("This video is already in the list.")); return }
         Task {
             do {
                 var p: Obj = ["videoId": id]
                 if let model { p["model"] = model }
                 putJob(Job(try await ask("script.redo", p).obj("video") ?? [:]))
             } catch { toast(Failure(error).shown.title); return }
-            if case .script(let o)? = open, o.key == id { o.note = "" }
             drawNote()
         }
     }
@@ -177,7 +175,7 @@ extension App {
                     let e = Failure(error)
                     read.setTitle(s.title)
                     await loadLibrary()
-                    toast(e.reason == "bad-request" ? "이름을 바꾸지 못했어요." : e.shown.title)
+                    toast(e.reason == "bad-request" ? L("Couldn’t rename it.") : e.shown.title)
                 }
             }
         }
@@ -185,11 +183,11 @@ extension App {
 
     func askRedo(_ s: ScriptInfo) {
         let models = setup?.models ?? []
-        let box = root.sheet("다시 추출")
-        box.title("스크립트를 다시 추출할까요?"); box.text("다시 추출하면 기존 스크립트를 덮어써요.")
-        let pick = SelectRow(name: "모델", options: models.map { ($0.name, "\($0.name) · \(Words.giga($0.size))") })
+        let box = root.sheet(L("Transcribe again"))
+        box.title(L("Transcribe this video again?")); box.text(L("The new transcript replaces the current one."))
+        let pick = SelectRow(name: L("Model"), options: models.map { ($0.name, "\($0.name) · \(Words.giga($0.size))") })
         box.add(pick, above: 16) { _ in 40 }
-        box.row([Button("취소", size: .sheet) { box.close() }, Button("다시 추출", kind: .primary, size: .sheet) { box.close(); self.redo(s, model: pick.value) }])
+        box.row([Button(L("Cancel"), size: .sheet) { box.close() }, Button(L("Transcribe again"), kind: .primary, size: .sheet) { box.close(); self.redo(s, model: pick.value) }])
     }
 
     /// Moves it to the Trash without asking, and offers an undo for 5 seconds.
@@ -203,7 +201,7 @@ extension App {
                 toast(Failure(error).shown.title)
                 return
             }
-            toastUndo("휴지통으로 옮겼어요.") {
+            toastTimed(L("Moved to the Trash."), L("Undo")) {
                 Task {
                     do { _ = try await Shell.shared.ask("script.restore", ["undo": undo]) } catch {
                         self.toast(Failure(error).shown.title)
@@ -230,7 +228,7 @@ extension App {
                 guard let self, self.waitTurn == mine, self.reading != nil else { return }
                 waited = self.tries > 0 ? 0 : waited + 0.25
                 // If another toast such as an undo is up, wait until it is gone
-                if waited >= App.long, !self.root.hasToast { self.waitToast = self.toast("글을 여는 데 시간이 걸리고 있어요.", stay: true) }
+                if waited >= App.long, !self.root.hasToast { self.waitToast = self.toast(L("This transcript is taking a while to open."), stay: true) }
             }
         }
     }

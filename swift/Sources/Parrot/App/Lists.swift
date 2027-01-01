@@ -21,20 +21,20 @@ extension App {
     func aheadOf(_ j: Job) -> Int { jobs.filter { $0.state != "failed" && $0.order < j.order }.count }
     func aheadOfCheck(_ c: Check) -> Int { jobs.filter { $0.state != "failed" }.count + (checks.firstIndex { $0 === c } ?? 0) }
     func stateText(_ j: Job) -> String {
-        if j.state == "failed" { return "추출 실패" }
-        if j.retrying { return "다시 시도하는 중" }
-        if j.state == "downloading" { return "영상 불러오는 중 · \(Int((j.progress * 100).rounded(.down)))%" }
-        if j.state == "transcribing" { return "추출 중 · \(Int(j.percent.rounded(.down)))%" }
-        return aheadOf(j) > 0 ? "대기 중" : App.loading
+        if j.state == "failed" { return L("Failed") }
+        if j.retrying { return L("Trying again") }
+        if j.state == "downloading" { return L("Loading video · {0}%", "\(Int((j.progress * 100).rounded(.down)))") }
+        if j.state == "transcribing" { return L("Transcribing · {0}%", "\(Int(j.percent.rounded(.down)))") }
+        return aheadOf(j) > 0 ? L("Waiting") : App.loading
     }
 
     // ── Cancel and undo ──
     /// Once text is coming out there is something to lose, so ask first.
     func askStop(_ id: String) {
-        let box = root.sheet("추출 취소")
+        let box = root.sheet(L("Stop transcribing"))
         box.stopId = id
-        box.title("추출을 취소할까요?"); box.text("지금까지 추출한 내용은 저장되지 않아요.")
-        box.row([Button("계속 추출", size: .sheet) { box.close() }, Button("추출 취소", kind: .primary, size: .sheet) { box.close(); self.dropJob(id, sure: true) }])
+        box.title(L("Stop transcribing?")); box.text(L("What’s been transcribed so far won’t be saved."))
+        box.row([Button(L("Keep going"), size: .sheet) { box.close() }, Button(L("Stop transcribing"), kind: .primary, size: .sheet) { box.close(); self.dropJob(id, sure: true) }])
     }
 
     /// sure means the user was already asked. Then just say it is done, without an undo.
@@ -48,8 +48,8 @@ extension App {
             }
             dropped(id)
             drawNote()
-            if sure { toast("추출을 취소했어요."); return }
-            toastUndo(j.state == "failed" ? "목록에서 뺐어요." : "추출을 취소했어요.") {
+            if sure { toast(L("Transcription stopped.")); return }
+            toastTimed(j.state == "failed" ? L("Removed from the list.") : L("Transcription stopped."), L("Undo")) {
                 Task {
                     do {
                         var p: Obj = ["videoId": id]
@@ -134,16 +134,16 @@ extension App {
         guard let library, !side.list.dragging else { return }
         var rows: [Row] = [], empty = ""
         if let found {
-            if found.scripts.isEmpty { rows = [.hint("“\(found.words)”\(Words.josa(found.words)) 나오는 영상이 없어요. 다른 말로 찾아보세요.")] }
-            else { rows = [.section("찾은 영상 \(found.scripts.count)개")] + found.scripts.map { .found($0, on: isOpenScript($0.key), words: found.words) } }
+            if found.scripts.isEmpty { rows = [.hint(L("No videos mention “{0}”. Try another word.", found.words))] }
+            else { rows = [.section(found.scripts.count == 1 ? L("1 video found") : L("{0} videos found", "\(found.scripts.count)"))] + found.scripts.map { .found($0, on: isOpenScript($0.key), words: found.words) } }
         } else {
             if !jobs.isEmpty || !checks.isEmpty {
-                rows.append(.section("진행 중"))
+                rows.append(.section(L("In progress")))
                 rows += jobs.map { .job($0, on: isOpenJob($0.videoId), status: stateText($0)) }
-                rows += checks.map { .check($0, on: isOpenCheck($0), status: aheadOfCheck($0) > 0 ? "대기 중" : App.loading) }
+                rows += checks.map { .check($0, on: isOpenCheck($0), status: aheadOfCheck($0) > 0 ? L("Waiting") : App.loading) }
             }
-            if !library.isEmpty { rows.append(.section("보관함")); rows += library.map { .library($0, on: isOpenScript($0.key)) } }
-            else if jobs.isEmpty && checks.isEmpty && !lost { rows.append(.section("보관함")); empty = "아직 스크립트가 없어요." }
+            if !library.isEmpty { rows.append(.section(L("Library"))); rows += library.map { .library($0, on: isOpenScript($0.key)) } }
+            else if jobs.isEmpty && checks.isEmpty && !lost { rows.append(.section(L("Library"))); empty = L("No transcripts yet.") }
         }
         side.list.emptyText = empty
         side.list.set(rows)

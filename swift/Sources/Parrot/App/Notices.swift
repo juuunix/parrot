@@ -13,9 +13,9 @@ extension App {
         return box
     }
 
-    /// A ring shows the 5 seconds left to undo. It pauses while the mouse is over the toast.
-    func toastUndo(_ text: String, act: @escaping () -> Void) {
-        let box = toast(text, "되돌리기", ring: true, stay: true, act: act)
+    /// A toast with a button, whose ring shows the 5 seconds left to press it. It pauses while the mouse is over the toast.
+    func toastTimed(_ text: String, _ label: String, act: @escaping () -> Void) {
+        let box = toast(text, label, ring: true, stay: true, act: act)
         var left = 5.0, last = CACurrentMediaTime()
         toastTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self, weak box] t in
             MainActor.assumeIsolated {
@@ -34,13 +34,13 @@ extension App {
         // Even away from the setup screen, show the reason and a button when the model is not being downloaded
         if tries == 0, open != nil, let v = setup, ["none", "stopped"].contains(v.state) {
             let (why, button) = modelStop()
-            let text = why.map { NoteView.text($0, bad: true, bold: "음성 인식 모델") } ?? NoteView.text("스크립트를 추출하려면 음성 인식 모델이 필요해요.")
+            let text = why.map { NoteView.text($0, bad: true, bold: L("Speech recognition model")) } ?? NoteView.text(L("You need the speech recognition model to transcribe videos."))
             notes.append(NoteView(text, bad: why != nil, button: button))
         }
-        if tries > 0 { notes.append(NoteView(NoteView.text(tries <= 3 ? "다시 연결하고 있어요." : "앱을 껐다 켜 주세요."))) }
+        if tries > 0 { notes.append(NoteView(NoteView.text(tries <= 3 ? L("Reconnecting…") : L("Quit and reopen the app.")))) }
         else if lost {
-            let text = NoteView.text("보관함 폴더를 찾을 수 없어요. 추출한 스크립트는 따로 보관해 뒀어요.", bad: true)
-            notes.append(NoteView(text, bad: true, button: Button("폴더 고르기") { self.pickFolder() }))
+            let text = NoteView.text(L("Can’t find the library folder. New transcripts are being kept safe elsewhere."), bad: true)
+            notes.append(NoteView(text, bad: true, button: Button(L("Choose folder")) { self.pickFolder() }))
         }
         main.setNotes(notes)
     }
@@ -49,9 +49,8 @@ extension App {
     func noteFor(_ o: OpenScript) -> NoteView? {
         if let again = job(o.key), again.redo, again.state != "failed" {
             let waits = again.state == "waiting" && aheadOf(again) > 0
-            return NoteView(NoteView.text(waits ? "다시 추출하려고 기다리고 있어요." : "다시 추출하고 있어요. 다 되면 새 스크립트로 바꿀게요."))
+            return NoteView(NoteView.text(waits ? L("Waiting to transcribe again.") : L("Transcribing again. The new transcript will replace this one when it’s done.")))
         }
-        if !o.note.isEmpty { return NoteView(NoteView.text(o.note), button: Button("다시 추출") { self.askRedo(o.script.info) }) }
         return nil
     }
     func drawNote() {

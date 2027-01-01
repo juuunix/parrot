@@ -8,7 +8,7 @@ pub const RATE: usize = 16_000;
 
 pub struct Wav { file: File, at: u64, len: usize }
 
-fn bad(what: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, format!("소리 파일이 이상해요: {what}")) }
+fn bad(what: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, format!("bad audio file: {what}")) }
 
 impl Wav {
     pub fn open(path: &Path) -> io::Result<Wav> {
@@ -16,7 +16,7 @@ impl Wav {
         let size = file.metadata()?.len();
         let mut head = [0u8; 12];
         file.read_exact_at(&mut head, 0)?;
-        if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" { return Err(bad("WAV가 아님")); }
+        if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" { return Err(bad("not a WAV file")); }
         let (mut at, mut format_ok) = (12, false);
         loop {
             let mut h = [0u8; 8];
@@ -31,7 +31,7 @@ impl Wav {
                     format_ok = matches!(f[0], 1 | 0xfe) && f[2..4] == [1, 0] && f[4..8] == (RATE as u32).to_le_bytes() && f[14..16] == [16, 0];
                 }
                 b"data" if format_ok => return Ok(Wav { file, at, len: (len.min(size - at) / 2) as usize }),
-                b"data" => return Err(bad("16kHz 한 채널이 아님")),
+                b"data" => return Err(bad("not 16 kHz mono")),
                 _ => {}
             }
             at += len + len % 2;

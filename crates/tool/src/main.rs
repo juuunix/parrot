@@ -5,13 +5,13 @@ use parrot_core::files::Files;
 use parrot_core::json::{obj, Json};
 use parrot_core::link::{url_of, video_id};
 
-const HELP: &str = "쓰는 법:
-  parrot get <유튜브 링크>   스크립트 파일 자리를 알려 준다. 처음 보는 영상이면 다 받아쓸 때까지 기다린다
-  parrot find <말>           보관함에서 제목, 채널 이름, 영상에서 한 말로 찾는다
-  parrot again <유튜브 링크> [--language ko]
-                             이미 받아쓴 영상을 다시 받아쓴다. 예전 글은 휴지통으로 간다
-  parrot trash <유튜브 링크> 스크립트를 휴지통으로 보낸다
-  parrot list                최근에 받아쓴 영상 20개를 보여준다";
+const HELP: &str = "Usage:
+  parrot get <YouTube link>    Print where the transcript file is. Waits for a new video to be transcribed
+  parrot find <words>          Search titles, channel names and what was said
+  parrot again <YouTube link> [--language ko]
+                               Transcribe a video again. The old transcript goes to the Trash
+  parrot trash <YouTube link>  Move a transcript to the Trash
+  parrot list                  List the 20 most recent transcripts";
 
 /// Exit codes
 const FAILED: u8 = 1;
@@ -48,16 +48,16 @@ fn clock(seconds: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
-/// "takes about 9 minutes" or "takes less than a minute". `verb` is the Korean for "takes" or "left"
-fn about(seconds: f64, verb: &str) -> String { if seconds < 60.0 { format!("1분도 안 {verb}") } else { format!("{}분쯤 {verb}", (seconds / 60.0).round()) } }
+/// "about 9 min" or "less than a minute"
+fn about(seconds: f64) -> String { if seconds < 60.0 { "less than a minute".into() } else { format!("about {} min", (seconds / 60.0).round()) } }
 
 /// For when the library folder is missing or not writable, so the transcript was kept elsewhere
-fn tell_lost(lost: bool) { if lost { println!("보관함 폴더를 찾을 수 없어요. 받아쓴 글은 따로 보관해 뒀어요."); } }
+fn tell_lost(lost: bool) { if lost { println!("Can’t find the library folder. New transcripts are being kept safe elsewhere."); } }
 
 fn show(script: &Json) {
-    println!("제목: {}\n채널: {}", text(script, "title"), text(script, "channel"));
-    if let Some(id) = script.str("videoId") { println!("링크: {}", url_of(id)); }
-    println!("영상 길이: {}\n스크립트 파일: {}", clock(number(script, "seconds")), text(script, "path"));
+    println!("Title: {}\nChannel: {}", text(script, "title"), text(script, "channel"));
+    if let Some(id) = script.str("videoId") { println!("Link: {}", url_of(id)); }
+    println!("Length: {}\nTranscript file: {}", clock(number(script, "seconds")), text(script, "path"));
     tell_lost(flag(script, "unsaved"));
 }
 
@@ -69,19 +69,19 @@ fn written(s: &mut Session, link: &str) -> Result<Json, Trouble> {
     let video = found.get("video").cloned().unwrap_or(Json::Null);
     if found.str("state") == Some("done") { return Ok(video); }
     // Without the library folder we can't tell whether the video is new
-    wait(s, text(&video, "videoId"), if flag(&found, "lost") { "보관함 폴더를 찾을 수 없어서 새로 받아쓰고 있어요" } else { "처음 보는 영상이라 받아쓰고 있어요" })
+    wait(s, text(&video, "videoId"), if flag(&found, "lost") { "Can’t find the library folder, so this video is being transcribed from scratch" } else { "This is a new video, so it’s being transcribed" })
 }
 
 fn again(id: &str, language: Option<&str>) -> Result<(), Trouble> {
     let mut s = Session::open()?;
     s.call("script.redo", obj([("videoId", id.into()), ("language", language.map(str::to_string).into())]))?;
-    show(&wait(&mut s, id, "다시 받아쓰고 있어요")?);
+    show(&wait(&mut s, id, "Transcribing again")?);
     Ok(())
 }
 
 fn trash(id: &str) -> Result<(), Trouble> {
     let answer = Session::open()?.call("script.trash", obj([("videoId", id.into())]))?;
-    println!("휴지통으로 보냈어요: {}", text(&answer, "title"));
+    println!("Moved to the Trash: {}", text(&answer, "title"));
     Ok(())
 }
 
@@ -90,7 +90,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
     let mut told = None;
     let mut said = false;
     // Say only once that YouTube refused and we are waiting to retry
-    let mut tell_retrying = |j: &Json| if flag(j, "retrying") && !std::mem::replace(&mut said, true) { eprintln!("유튜브가 거절해서 잠시 뒤에 다시 해요."); };
+    let mut tell_retrying = |j: &Json| if flag(j, "retrying") && !std::mem::replace(&mut said, true) { eprintln!("YouTube refused, so Parrot will try again shortly."); };
     // If the worker dies midway, wake it and carry on. Finished chunks are not repeated
     'again: for _ in 0..10 {
         // Start watching first so no event is missed.
@@ -100,7 +100,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
         let job = answer.get("video").unwrap_or(&Json::Null);
         if answer.str("state") == Some("done") { return Ok(job.clone()); }
         if told.is_none() {
-            eprintln!("{what}. {}짜리라 {}. 다 될 때까지 기다려 주세요.", clock(number(job, "duration")), about(number(job, "left"), "걸려요"));
+            eprintln!("{what}. The video is {} long. Time needed: {}. Wait until this finishes.", clock(number(job, "duration")), about(number(job, "left")));
             told = Some(0);
         }
         tell_retrying(job);
@@ -119,13 +119,13 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
                     let tenth = (done / all * 10.0) as u32;
                     if tenth <= told.unwrap_or(0) { continue; }
                     told = Some(tenth);
-                    eprintln!("{}% · {} 중 {}까지 받아썼어요. {}.", tenth * 10, clock(all), clock(done), about(number(data, "left"), "남았어요"));
+                    eprintln!("{}% · {} of {} transcribed. Time left: {}.", tenth * 10, clock(done), clock(all), about(number(data, "left")));
                 }
                 _ => {}
             }
         }
     }
-    Err(Trouble::Lost(std::io::Error::other("여러 번 다시 해도 끝내지 못했어요")))
+    Err(Trouble::Lost(std::io::Error::other("couldn’t finish after several tries")))
 }
 
 /// Prints two lines per transcript, plus whatever `more` adds below. Also prints how many were left out
@@ -136,30 +136,25 @@ fn show_all(answer: &Json, more: impl Fn(&Json)) {
         more(s);
     }
     let total = number(answer, "total") as usize;
-    if total > scripts.len() { println!("이 밖에 {}개가 더 있어요.", total - scripts.len()); }
+    if total > scripts.len() { println!("{} more not shown.", total - scripts.len()); }
     tell_lost(flag(answer, "lost"));
 }
 
 fn list() -> Result<(), Trouble> {
     let answer = Session::open()?.call("script.list", obj([("limit", 20.into())]))?;
-    if items(&answer, "scripts").is_empty() { println!("보관함이 비어 있어요."); }
+    if items(&answer, "scripts").is_empty() { println!("The library is empty."); }
     show_all(&answer, |_| {});
     Ok(())
 }
 
-/// Korean subject particle: one form after a final consonant, another after a vowel, and both when the word doesn't end in Hangul
-fn subject(word: &str) -> &'static str {
-    match word.chars().last().map(|c| c as u32) { Some(n @ 0xAC00..=0xD7A3) => if (n - 0xAC00) % 28 > 0 { "이" } else { "가" }, _ => "이(가)" }
-}
-
 fn find(words: &str) -> Result<(), Trouble> {
     let answer = Session::open()?.call("script.search", obj([("query", words.into()), ("limit", 20.into())]))?;
-    if items(&answer, "scripts").is_empty() { println!("“{words}”{} 나오는 영상이 없어요. 다른 말로 찾아보세요.", subject(words)); }
+    if items(&answer, "scripts").is_empty() { println!("No videos mention “{words}”. Try another word."); }
     show_all(&answer, |s| {
         let hits = items(s, "hits");
         for h in hits { println!("  [{}] {}{}{}", clock(number(h, "at")), text(h, "before"), text(h, "word"), text(h, "after")); }
         let count = number(s, "count") as usize;
-        if hits.len() == 5 && count > 5 { println!("  이 영상에 모두 {count}번 나온다"); }
+        if hits.len() == 5 && count > 5 { println!("  {count} matches in this video"); }
     });
     Ok(())
 }
@@ -177,7 +172,7 @@ fn main() -> ExitCode {
         ["find", ref words @ ..] if !words.concat().trim().is_empty() => find(&words.join(" ")),
         ["again", link] => with(link, |id| again(id, None)),
         ["again", link, "--language", code] | ["again", "--language", code, link] => {
-            if !parrot_core::lang::is_known(code) { eprintln!("모르는 언어예요. 한국어는 ko, 영어는 en, 일본어는 ja처럼 적어 주세요."); return ExitCode::from(WRONG_USE); }
+            if !parrot_core::lang::is_known(code) { eprintln!("Unknown language. Use a code, such as en for English, ko for Korean or ja for Japanese."); return ExitCode::from(WRONG_USE); }
             with(link, |id| again(id, Some(code)))
         }
         ["trash", link] => with(link, trash),

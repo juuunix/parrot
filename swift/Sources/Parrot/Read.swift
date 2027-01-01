@@ -37,7 +37,7 @@ final class ScriptText: NSTextView {
         isVerticallyResizable = false; isHorizontallyResizable = false
         isAutomaticLinkDetectionEnabled = false
         selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor]
-        setAccessibilityLabel("스크립트")
+        setAccessibilityLabel(L("Transcript"))
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -67,7 +67,7 @@ final class ScriptText: NSTextView {
     /// The text of one paragraph, and where its body starts within it.
     private func piece(_ para: Para, last: Bool) -> (NSAttributedString, Int) {
         let (ts, bs) = styles()
-        let quiet = para.text == "(말 없음)"
+        let quiet = para.text == L("(no speech)")
         let clock = Words.clock(para.at)
         let out = NSMutableAttributedString(string: clock, attributes: ts.merging([.foregroundColor: timeColor, .timeAt: para.at]) { $1 })
         out.append(NSAttributedString(string: "\t", attributes: bs))
@@ -301,7 +301,7 @@ final class ScriptText: NSTextView {
         if let old = hoverRange { layoutManager?.removeTemporaryAttribute(.underlineStyle, forCharacterRange: old) }
         if let found { layoutManager?.addTemporaryAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, forCharacterRange: found) }
         hoverRange = found
-        toolTip = found == nil ? nil : "유튜브에서 이 장면 열기"
+        toolTip = found == nil ? nil : L("Open this moment in YouTube")
     }
     override func mouseExited(with e: NSEvent) {
         guard let old = hoverRange else { return }
@@ -334,7 +334,7 @@ final class ScriptText: NSTextView {
     override func menu(for e: NSEvent) -> NSMenu? {
         guard selectedRange().length > 0 else { return nil }
         let m = NSMenu()
-        m.addItem(withTitle: "복사", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        m.addItem(withTitle: L("Copy"), action: #selector(copy(_:)), keyEquivalent: "").target = self
         return m
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -442,7 +442,7 @@ final class ReadBody: Box, Body {
         f.isBordered = false; f.focusRingType = .none
         f.drawsBackground = true; f.backgroundColor = Color.selected
         f.cell?.wraps = true; f.cell?.isScrollable = false
-        f.setAccessibilityLabel("이름")
+        f.setAccessibilityLabel(L("Name"))
         // macOS does not end editing when the click lands on something that cannot take focus, such as a button or empty space.
         // So end it ourselves on any click outside the field.
         let outside = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak f] e in

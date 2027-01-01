@@ -80,12 +80,26 @@ extension App {
         if mine.asks { clearLink() }
         if queued { putJob(Job(video)) }
         drawLists()
-        let known = done ? "이미 추출한 영상이에요." : "이미 목록에 있는 영상이에요."
+        let known = done ? L("This video is already transcribed.") : L("This video is already in the list.")
         // If the user opened something else meanwhile, don't interrupt; just show a toast
         if !watches(mine) { toast(known); return }
-        if done { await openScript(ScriptInfo(video), note: known); return }
+        if done { await openKnown(ScriptInfo(video), known); return }
         openJob(video.str("videoId") ?? "")
         toast(known)
+    }
+
+    /// Opens a video that was transcribed before and says so, with a button to do it again.
+    func openKnown(_ s: ScriptInfo, _ known: String) async {
+        await openScript(s)
+        // It couldn't be read, or the user picked something else meanwhile
+        guard isOpenScript(s.key) else { return }
+        // Already being done again. The note above the transcript says so
+        if let j = job(s.key), j.redo, j.state != "failed" { toast(known); return }
+        toastTimed(known, L("Transcribe again")) { [unowned self] in
+            // The question doesn't name the video, so show which one it is about
+            if isOpenScript(s.key) { askRedo(s); return }
+            Task { await openScript(s); if isOpenScript(s.key) { askRedo(s) } }
+        }
     }
 
     private func clearLink() { side.link.value = ""; say("") }
@@ -125,31 +139,31 @@ extension App {
         return (url as NSString).substring(with: m.range(at: 1))
     }
     func youtubeButton(_ id: String?) -> Button {
-        let b = Button("유튜브에서 열기", size: .center) { if let id { self.openURL(Words.url(id)) } }
+        let b = Button(L("Open in YouTube"), size: .center) { if let id { self.openURL(Words.url(id)) } }
         b.isEnabled = id != nil
         return b
     }
-    func youtubeIcon(_ id: String) -> IconButton { IconButton(.youtube, label: "유튜브에서 열기") { self.openURL(Words.url(id)) } }
+    func youtubeIcon(_ id: String) -> IconButton { IconButton(.youtube, label: L("Open in YouTube")) { self.openURL(Words.url(id)) } }
 
     func checkView(_ o: Check) -> CenterBody {
         let v = o.video, settled = v != nil && o.asks && !o.busy
-        let cancel = Button("취소", size: .center) { o.cancel() }
+        let cancel = Button(L("Cancel"), size: .center) { o.cancel() }
         cancel.isEnabled = !o.busy
         // When asking, show the whole thumbnail; otherwise this leads straight into the transcription screen
         o.flow.show(v?.videoId, goal: settled ? 1 : 0, rest: settled ? 1 : 0)
         let body = CenterBody()
         body.top = o.flow
         // When transcribing right away, this looks like the loading screen from the start. The title appears in place once known
-        if o.asks || v != nil { body.setTitle(v?.title ?? "영상 정보를 가져오고 있어요", fresh: !o.busy) } else { body.setBlankTitle() }
+        if o.asks || v != nil { body.setTitle(v?.title ?? L("Getting video details"), fresh: !o.busy) } else { body.setBlankTitle() }
         if o.asks {
             // Reserve the line so the buttons don't move when the info arrives
             body.setText(v.map { Words.dots($0.channel, Words.length($0.seconds)) } ?? "\u{a0}", tabular: true)
-            let go = Button("스크립트 추출", kind: .primary, size: .center) { self.start(o) }
+            let go = Button(L("Transcribe"), kind: .primary, size: .center) { self.start(o) }
             go.isEnabled = v != nil && !o.busy
             body.buttons = [cancel, go]
         } else {
             let ahead = aheadOfCheck(o)
-            body.setText(ahead > 0 ? "대기 중 · 앞에 \(ahead)개" : App.loading, tabular: true)
+            body.setText(ahead > 0 ? L("Waiting · {0} ahead", "\(ahead)") : App.loading, tabular: true)
             body.bar = Bar()
             body.buttons = [cancel, youtubeButton(v?.videoId ?? idIn(o.url))]
         }

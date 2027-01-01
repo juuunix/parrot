@@ -111,11 +111,11 @@ impl Hub {
         // Only read files that are in the list
         let entry = match which { Which::Path(_) => self.shelf()?.script(which), Which::Id(id) => self.script_of(id).1 };
         let Some(entry) = entry else {
-            return match known { Some(k) if crate::script::is_broken(&k.path) => self.bad_file(&k, "목록에서 빠짐"), _ => fail(Why::NotFound, "보관함에 없어요") };
+            return match known { Some(k) if crate::script::is_broken(&k.path) => self.bad_file(&k, "left out of the list"), _ => fail(Why::NotFound, "not in the library") };
         };
         // Deleted since the scan means not found. If it exists but can't be read, report that separately
         let script = match entry.read() {
-            Ok(s) if s.paras.is_empty() && crate::script::is_broken(&entry.path) => return self.bad_file(&entry, "글자가 깨짐"),
+            Ok(s) if s.paras.is_empty() && crate::script::is_broken(&entry.path) => return self.bad_file(&entry, "garbled text"),
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fail(Why::NotFound, e),
             Err(e) => return self.bad_file(&entry, e),
@@ -141,7 +141,7 @@ impl Hub {
 
     pub(super) fn trash(&self, which: Which) -> Result<Json, Fail> {
         let mut s = self.shelf()?;
-        let Some(entry) = s.script(which) else { return fail(Why::NotFound, "보관함에 없어요") };
+        let Some(entry) = s.script(which) else { return fail(Why::NotFound, "not in the library") };
         let bytes = std::fs::read(&entry.path)?;
         self.files.trash(&entry.path).or_else(locked)?;
         let undo = s.trashed.last().map_or(1, |t| t.undo + 1);
@@ -157,9 +157,9 @@ impl Hub {
     pub(super) fn rename(&self, which: Which, title: &str) -> Result<Json, Fail> {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let mut s = self.shelf()?;
-        let Some(entry) = s.script(which) else { return fail(Why::NotFound, "보관함에 없어요") };
-        let Ok(text) = String::from_utf8(std::fs::read(&entry.path)?) else { return fail(Why::BadRequest, "글자를 읽을 수 없는 파일이에요") };
-        let Some((text, title)) = crate::script::retitle(&text, title) else { return fail(Why::BadRequest, "제목이 비어 있어요") };
+        let Some(entry) = s.script(which) else { return fail(Why::NotFound, "not in the library") };
+        let Ok(text) = String::from_utf8(std::fs::read(&entry.path)?) else { return fail(Why::BadRequest, "not a readable text file") };
+        let Some((text, title)) = crate::script::retitle(&text, title) else { return fail(Why::BadRequest, "empty title") };
         let to = crate::script::place_for(&entry.path, &title)?;
         self.files.write(&entry.path, text.as_bytes()).or_else(locked)?;
         // Keep the modified time so the list order doesn't change, plus 1 ms so the change is still noticed
@@ -181,7 +181,7 @@ impl Hub {
                 s
             }
         };
-        let Some(at) = s.trashed.iter().position(|t| t.undo == undo && t.path.symlink_metadata().is_err()) else { return fail(Why::NotFound, "되돌릴 것이 없어요") };
+        let Some(at) = s.trashed.iter().position(|t| t.undo == undo && t.path.symlink_metadata().is_err()) else { return fail(Why::NotFound, "nothing to undo") };
         self.files.write(&s.trashed[at].path, &s.trashed[at].bytes).or_else(locked)?;
         s.trashed.remove(at);
         self.log.write(Level::Info, "script.restored", &request_id()?, obj([]));

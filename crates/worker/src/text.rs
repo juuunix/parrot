@@ -4,7 +4,7 @@ use parrot_core::json::{obj, Json};
 
 /// A gap in speech longer than this gets `QUIET_TEXT`
 pub const QUIET: f64 = 10.0;
-pub const QUIET_TEXT: &str = "(말 없음)";
+pub const QUIET_TEXT: &str = "(no speech)";
 const PAUSE: f64 = 1.0;
 const SOFT_LIMIT: f64 = 20.0;
 const HARD_LIMIT: f64 = 40.0;

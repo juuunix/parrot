@@ -23,8 +23,8 @@ extension App {
     }
 
     private func jobMeta(_ j: Job) -> String {
-        if j.state == "waiting" { let ahead = aheadOf(j); return ahead > 0 ? "대기 중 · 앞에 \(ahead)개" : App.loading }
-        return j.retrying ? "유튜브 연결이 원활하지 않아 다시 시도하고 있어요." : stateText(j)
+        if j.state == "waiting" { let ahead = aheadOf(j); return ahead > 0 ? L("Waiting · {0} ahead", "\(ahead)") : App.loading }
+        return j.retrying ? L("Having trouble reaching YouTube. Trying again.") : stateText(j)
     }
 
     /// Centered while the video loads, then a reading screen once it has loaded.
@@ -47,12 +47,12 @@ extension App {
         body.setTitle(shown.title)
         body.setText(shown.hint.isEmpty ? nil : shown.hint)
         if f.reason == "unknown" {
-            body.buttons.append(Button("기록 파일 보기", size: .center) { if let p = Shell.call("newest-log").str("path") { self.reveal(p) } })
+            body.buttons.append(Button(L("Show log file"), size: .center) { if let p = Shell.call("newest-log").str("path") { self.reveal(p) } })
         }
-        body.buttons.append(Button("목록에서 빼기", kind: useless ? .primary : .plain, size: .center) { self.dropJob(j.videoId) })
+        body.buttons.append(Button(L("Remove from list"), kind: useless ? .primary : .plain, size: .center) { self.dropJob(j.videoId) })
         if !useless {
             var again: Button!
-            again = Button("다시 하기", kind: .primary, size: .center) { self.retryJob(again, j.videoId) }
+            again = Button(L("Try again"), kind: .primary, size: .center) { self.retryJob(again, j.videoId) }
             body.buttons.append(again)
         }
         body.build(scope: j.videoId)
@@ -61,7 +61,7 @@ extension App {
 
     private func readingParts(_ j: Job) -> JobParts {
         // On the reading screen all buttons are icons, as on the transcript screen
-        let cancel = IconButton(.stop, label: "취소") { self.askStop(j.videoId) }
+        let cancel = IconButton(.stop, label: L("Cancel")) { self.askStop(j.videoId) }
         let body = ReadBody(title: j.title)
         body.tools = [youtubeIcon(j.videoId), cancel]
         body.bar = Bar()
@@ -75,7 +75,7 @@ extension App {
     private func loadingParts(_ j: Job, _ o: OpenJob) -> JobParts {
         let flow = o.flow ?? Bubbles()
         o.flow = flow
-        let cancel = Button("취소", size: .center) { self.dropJob(j.videoId) }
+        let cancel = Button(L("Cancel"), size: .center) { self.dropJob(j.videoId) }
         let body = CenterBody()
         body.top = flow
         body.setTitle(j.title, fresh: o.fresh)

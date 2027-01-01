@@ -38,7 +38,7 @@ impl From<io::Error> for Trouble { fn from(e: io::Error) -> Trouble { Trouble::L
 
 impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self { Trouble::Lost(e) => write!(f, "일꾼과 연결이 끊겼어요: {e}"), Trouble::Refused(e) => write!(f, "{} ({})", e.str("message").unwrap_or(""), self.code()) }
+        match self { Trouble::Lost(e) => write!(f, "Lost the connection to the background worker: {e}"), Trouble::Refused(e) => write!(f, "{} ({})", e.str("message").unwrap_or(""), self.code()) }
     }
 }
 

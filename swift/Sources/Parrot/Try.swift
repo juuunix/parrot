@@ -35,6 +35,9 @@ struct Try {
             case "press":
                 // Press the button with this name
                 if let b = find(delegate.root, named: rest) { b.onPress?() } else { print("없는 버튼: \(rest)") }
+            // Pretend the mouse is over the button with this name
+            case "hover":
+                if let b = find(delegate.root, named: rest), let e = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) { b.mouseEntered(with: e) } else { print("없는 버튼: \(rest)") }
             case "id": app.openId(rest)
             case "job": app.tryOpenJob(rest)
             case "undo": app.tryUndo(rest)

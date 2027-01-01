@@ -19,7 +19,9 @@ struct ScriptInfo {
 }
 
 struct Para: Equatable { let at: Double, text: String
-    static func list(_ o: Obj) -> [Para] { o.list("paragraphs").map { Para(at: $0.num("at") ?? 0, text: $0.str("text") ?? "") } }
+    /// The mark for a silent part, in the user's language. Transcripts made before Parrot spoke English have it in Korean.
+    private static func shown(_ text: String) -> String { text == "(no speech)" || text == "(말 없음)" ? L("(no speech)") : text }
+    static func list(_ o: Obj) -> [Para] { o.list("paragraphs").map { Para(at: $0.num("at") ?? 0, text: shown($0.str("text") ?? "")) } }
 }
 
 struct Script { var info: ScriptInfo, paragraphs: [Para] }
@@ -84,8 +86,8 @@ final class OpenJob {
 
 @MainActor
 final class OpenScript {
-    var key: String, script: Script, note: String, words: String
-    init(key: String, script: Script, note: String, words: String) { self.key = key; self.script = script; self.note = note; self.words = words }
+    var key: String, script: Script, words: String
+    init(key: String, script: Script, words: String) { self.key = key; self.script = script; self.words = words }
 }
 
 /// What the main pane shows.

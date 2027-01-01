@@ -35,7 +35,7 @@ pub fn download(files: &Files, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), 
 
 fn get_all(files: &Files, items: &[(&str, Item)], pretend: Option<&str>, free: u64, rest: &dyn Fn(u64) -> Duration, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
     let need = items.iter().map(|(_, i)| i.size).sum::<u64>() - got_of(files, items);
-    if free < need + SPARE { return fail(Why::NoSpace, format!("{free}바이트가 남아 있어요. 더 받을 것은 {need}바이트예요")); }
+    if free < need + SPARE { return fail(Why::NoSpace, format!("{free} bytes free, {need} bytes left to download")); }
     for (name, item) in items {
         let to = files.data().join(name);
         if len(to.clone()) == item.size { continue; }

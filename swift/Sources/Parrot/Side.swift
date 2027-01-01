@@ -40,10 +40,10 @@ enum Row {
 
 @MainActor
 final class SideView: Box {
-    let link = Field(icon: .link, placeholder: "유튜브 링크 입력", label: "유튜브 링크")
-    let find = Field(icon: .find, placeholder: "제목, 내용 검색", label: "찾기")
+    let link = Field(icon: .link, placeholder: L("Paste a YouTube link"), label: L("YouTube link"))
+    let find = Field(icon: .find, placeholder: L("Search transcripts"), label: L("Search"))
     let list = ListView()
-    let gear = IconButton(.gear, label: "설정")
+    let gear = IconButton(.gear, label: L("Settings"))
     private let name = Label()
     private let hint = Label()
     private let tint = Box(background: Color.side)
@@ -404,7 +404,7 @@ final class ItemRow: Pressable {
             thumb = Thumb(id: s.videoId)
             title.text = ItemRow.titleText(s.title, words: words); toolTip = s.title; label = s.title
             if let q = ItemRow.quoteText(s) { quote.text = q; addSubview(quote) }
-            small.text = TextStyle.small.string(Words.dots(s.channel, Words.length(s.seconds), s.count > 1 ? "외 \(s.count - 1)곳" : nil), color: Color.sideMuted, lineBreak: .byTruncatingTail)
+            small.text = TextStyle.small.string(Words.dots(s.channel, Words.length(s.seconds), s.count > 1 ? L("+{0} more", "\(s.count - 1)") : nil), color: Color.sideMuted, lineBreak: .byTruncatingTail)
             add(thumb!, title, small)
             bar.isHidden = true
         case .check(let c, _, let status):
@@ -475,8 +475,9 @@ final class ItemRow: Pressable {
         if !bar.isHidden { bar.frame = NSRect(x: x, y: y + 4, width: w, height: 5) }
     }
 
-    // A waiting video can be dragged to reorder it. Releasing without dragging is a click.
-    override func mouseDown(with e: NSEvent) { if let onGrab { onGrab(e) } else { super.mouseDown(with: e) } }
+    // A row opens on the press, like a Finder list, so a hand already moving to the next row doesn't lose the click.
+    // A waiting video can be dragged to reorder it, so it opens when released without dragging.
+    override func mouseDown(with e: NSEvent) { if let onGrab { onGrab(e) } else if isEnabled { fire() } }
     override func keyDown(with e: NSEvent) {
         // ⌥↑ and ⌥↓ change the order.
         guard let onNudge, e.modifierFlags.contains(.option), e.keyCode == Key.up || e.keyCode == Key.down else { super.keyDown(with: e); return }

@@ -4,6 +4,7 @@
 #   ./dev app           build a development app in .dev/app/
 #   ./dev release       build .dev/app/Parrot.app, which uses the real user folders
 #   ./dev dist          make .dev/dist/Parrot-<version>.dmg to install on any Mac
+#   ./dev key           make the key that signs updates (once; keep a copy of ~/.config/parrot/update-key.pem)
 #   ./dev skill         create the Claude Code skill in a test project (.dev/tool-test/)
 #   ./dev try-outside   check that writing outside .dev/ is blocked
 #   ./dev cargo test    run cargo with its cache inside the project
@@ -22,7 +23,16 @@ case "${1:-}" in
     # Built in the release folder, apart from the development programs
     CARGO_ENCODED_RUSTFLAGS="$plain" cargo build -q --release -p parrot-shell -p parrot-worker -p parrot --features parrot-shell/installed,parrot-worker/installed,parrot/installed
     exec cargo run -q -p xtask -- "$1" ;;
+  key)
+    # The key lives outside the project so that it can never be committed or cleaned up with .dev/
+    key="$HOME/.config/parrot/update-key.pem"
+    [ ! -e "$key" ] || { echo "there is already a key: $key" >&2; exit 1; }
+    umask 077; mkdir -p "$(dirname "$key")"
+    /usr/bin/openssl ecparam -genkey -name prime256v1 -noout -out "$key"
+    umask 022
+    /usr/bin/openssl ec -in "$key" -pubout -outform DER 2>/dev/null | tail -c 65 | xxd -p | tr -d '\n' > "$root/assets/update-key.pub"
+    echo "Created $key. Keep a copy somewhere safe: without it, installed apps can't be updated." ;;
   skill) cd "$root"; cargo build -q -p parrot -p parrot-worker; exec cargo run -q -p xtask -- skill ;;
-  "") sed -n '2,9p' "$0"; exit 2 ;;
+  "") sed -n '2,10p' "$0"; exit 2 ;;
   *) exec "$@" ;;
 esac

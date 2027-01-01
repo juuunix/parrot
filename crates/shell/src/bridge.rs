@@ -91,7 +91,7 @@ impl Bridge {
                 Ok(r) => (r, Json::Null),
                 Err(Trouble::Refused(e)) => (Json::Null, e),
                 // The system's error text isn't meant for users. Only say that the connection was lost
-                Err(_) => (Json::Null, obj([("code", "".into()), ("title", "일꾼과 연결이 끊겼어요.".into())])),
+                Err(_) => (Json::Null, obj([("code", "".into()), ("title", "Lost the connection to the background worker.".into())])),
             };
             (b.tell)(Event::Answer(id, result, error));
         });

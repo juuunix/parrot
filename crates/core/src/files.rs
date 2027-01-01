@@ -36,7 +36,7 @@ fn chosen(data: &Path) -> Option<PathBuf> {
 }
 
 /// Whether files in the folder can be moved or deleted. If not, the error says permission denied or read-only.
-fn can_change(folder: &Path) -> io::Result<()> {
+pub fn can_change(folder: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     extern "C" { fn access(path: *const std::ffi::c_char, mode: i32) -> i32; }
     const W_OK: i32 = 2;
@@ -45,8 +45,14 @@ fn can_change(folder: &Path) -> io::Result<()> {
     if unsafe { access(path.as_ptr(), W_OK) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+/// The `.app` this program runs from, if it runs from one.
+pub fn running_app() -> Option<PathBuf> {
+    let app = std::env::current_exe().ok()?.canonicalize().ok()?.ancestors().nth(3)?.to_path_buf();
+    app.extension().is_some_and(|e| e == "app").then_some(app)
+}
+
 fn denied(path: &Path, why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, format!("허락한 폴더 밖이라 멈췄어요({why}): {}", path.display()))
+    io::Error::new(io::ErrorKind::PermissionDenied, format!("stopped, because this is outside the allowed folders ({why}): {}", path.display()))
 }
 
 /// Creates the default library folder only once. If it goes missing later, that is reported instead of creating it again.
@@ -72,7 +78,7 @@ impl Files {
     #[cfg(feature = "installed")]
     pub fn open() -> io::Result<Files> {
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
-        let home = home.ok_or_else(|| io::Error::other("홈 폴더를 알 수 없어요"))?;
+        let home = home.ok_or_else(|| io::Error::other("can’t find the home folder"))?;
         let data = home.join("Library/Application Support/Parrot");
         fs::create_dir_all(&data)?;
         let library = match chosen(&data) {
@@ -85,7 +91,7 @@ impl Files {
     #[cfg(not(feature = "installed"))]
     pub fn sandbox(dev: &Path, name: &str) -> io::Result<Files> {
         let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if !plain { return Err(denied(Path::new(name), "시험용 폴더 이름")); }
+        if !plain { return Err(denied(Path::new(name), "bad sandbox name")); }
         let root = Files::dev(dev.to_path_buf())?;
         let root = root.create_dir(&dev.join("sandbox").join(name))?;
         Files::dev(root)
@@ -131,7 +137,7 @@ impl Files {
         #[cfg(not(feature = "installed"))]
         self.real(&real, true)?;
         let data = self.data.canonicalize()?;
-        if !path.is_absolute() || !real.is_dir() || real.starts_with(&data) || data.starts_with(&real) { return Err(denied(path, "보관함으로 쓸 수 없는 자리")); }
+        if !path.is_absolute() || !real.is_dir() || real.starts_with(&data) || data.starts_with(&real) { return Err(denied(path, "can’t be the library folder")); }
         self.library.write().unwrap_or_else(PoisonError::into_inner).push(real.clone());
         // Try a real write to be sure
         let test = real.join(format!(".yts-{}.test", std::process::id()));
@@ -154,17 +160,17 @@ impl Files {
     /// Without `follow`, a symlink in the last position means the link itself.
     fn real(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
         if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(denied(path, "'..'이나 상대 자리"));
+            return Err(denied(path, "'..' or a relative path"));
         }
         let mut rest = Vec::new();
         let mut base = path;
         if !follow {
-            rest.push(base.file_name().ok_or_else(|| denied(path, "이름이 없음"))?);
+            rest.push(base.file_name().ok_or_else(|| denied(path, "no name"))?);
             base = base.parent().unwrap_or(base);
         }
         // Walk up to the part that exists and resolve it. A broken symlink counts as existing, so it becomes an error.
         while base.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-            rest.push(base.file_name().ok_or_else(|| denied(path, "이름이 없음"))?);
+            rest.push(base.file_name().ok_or_else(|| denied(path, "no name"))?);
             base = base.parent().unwrap_or(base);
         }
         let mut real = base.canonicalize()?;
@@ -174,7 +180,7 @@ impl Files {
         let inside = self.allowed.iter().any(|a| within(a))
             || cfg!(feature = "installed") && self.libraries().iter().any(|a| a.canonicalize().is_ok_and(|a| within(&a)))
             || cfg!(feature = "installed") && self.is_our_skill(&real);
-        if inside { Ok(real) } else { Err(denied(path, "다른 폴더")) }
+        if inside { Ok(real) } else { Err(denied(path, "another folder")) }
     }
 
     pub fn create_dir(&self, path: &Path) -> io::Result<PathBuf> {
@@ -187,7 +193,7 @@ impl Files {
     pub fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let real = self.real(path, false)?;
-        let dir = real.parent().ok_or_else(|| denied(path, "폴더가 없음"))?;
+        let dir = real.parent().ok_or_else(|| denied(path, "no folder"))?;
         let temp = dir.join(format!(".yts-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let done = (|| {
             let mut f = OpenOptions::new().write(true).create_new(true).open(&temp)?;
@@ -243,6 +249,19 @@ impl Files {
         fs::remove_dir_all(self.real(path, false)?)
     }
 
+    /// Swaps the running app with a new one in a single step, so there is never a moment without an app. The old one ends up at `fresh`.
+    /// This is the only change made outside the allowed folders, so it accepts nothing but the app this program runs from.
+    pub fn swap_app(&self, fresh: &Path, app: &Path) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        extern "C" { fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: u32) -> i32; }
+        const RENAME_SWAP: u32 = 2;
+        let fresh = self.real(fresh, false)?;
+        if running_app().as_deref() != Some(app) { return Err(denied(app, "not this app")); }
+        let (from, to) = (std::ffi::CString::new(fresh.as_os_str().as_bytes())?, std::ffi::CString::new(app.as_os_str().as_bytes())?);
+        // SAFETY: only reads two null-terminated strings
+        if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_SWAP) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
     /// Moves to the Trash. Dev builds use `.dev/trash/`, and the macOS trash command isn't even compiled in.
     pub fn trash(&self, path: &Path) -> io::Result<()> {
         let real = self.real(path, false)?;
@@ -265,7 +284,7 @@ impl Files {
             #[cfg(feature = "installed")]
             Trash::Mac => {
                 let status = std::process::Command::new("/usr/bin/trash").arg(&real).status()?;
-                if status.success() { Ok(()) } else { Err(io::Error::other("휴지통으로 보내지 못했어요")) }
+                if status.success() { Ok(()) } else { Err(io::Error::other("couldn’t move to the Trash")) }
             }
         }
     }
