@@ -4,7 +4,8 @@
 import AppKit
 import CoreServices
 
-let width = 640, height = 360, icon = 128
+// The picture is taller than the window, so no gap shows when Finder makes the window taller for its own bars
+let width = 640, height = 360, pictureHeight = 480, icon = 128
 let app = (x: 170, y: 170), folder = (x: 470, y: 170)
 let volume = "Parrot"
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("dmg")
@@ -13,12 +14,12 @@ let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending
 guard let art = NSImage(contentsOf: here.appendingPathComponent("background.svg")) else { fatalError("background.svg is missing") }
 
 func picture(_ scale: Int) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * scale, pixelsHigh: height * scale, bitsPerSample: 8, samplesPerPixel: 4,
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * scale, pixelsHigh: pictureHeight * scale, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!.retagging(with: .sRGB)!
-    rep.size = NSSize(width: width, height: height)
+    rep.size = NSSize(width: width, height: pictureHeight)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    art.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+    art.draw(in: NSRect(x: 0, y: 0, width: width, height: pictureHeight))
     NSGraphicsContext.restoreGraphicsState()
     return rep.tiffRepresentation(using: .lzw, factor: 0)!
 }
