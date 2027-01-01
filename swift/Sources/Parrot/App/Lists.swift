@@ -18,8 +18,8 @@ extension App {
 
     // ── In progress ──
     /// How many videos come before this one.
-    func aheadOf(_ j: Job) -> Int { jobs.filter { $0.state != "failed" && $0.need == nil && $0.order < j.order }.count }
-    func aheadOfCheck(_ c: Check) -> Int { jobs.filter { $0.state != "failed" && $0.need == nil }.count + (checks.firstIndex { $0 === c } ?? 0) }
+    func aheadOf(_ j: Job) -> Int { jobs.filter { $0.inLine && $0.order < j.order }.count }
+    func aheadOfCheck(_ c: Check) -> Int { jobs.filter(\.inLine).count + (checks.firstIndex { $0 === c } ?? 0) }
     func stateText(_ j: Job) -> String {
         if j.state == "failed" { return L("Failed") }
         if j.need != nil { return j.asks ? L("Model download needed") : L("Downloading model") }

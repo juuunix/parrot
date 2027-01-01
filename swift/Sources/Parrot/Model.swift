@@ -45,6 +45,8 @@ struct Job {
     var reading: Bool { state == "transcribing" }
     /// It can't go on until the user agrees to a download.
     var asks: Bool { need.map { $0.state != "downloading" } ?? false }
+    /// Whether the videos behind it wait for it. One that needs a model lets them pass, except a redo whose Whisper is on its way. Same as holds_the_line in crates/worker/src/hub/model.rs.
+    var inLine: Bool { state != "failed" && (need.map { redo && $0.state == "downloading" && $0.model != "TinyASR" } ?? true) }
 }
 
 /// A model that has to be downloaded for a video. Same shape as need_view in crates/worker/src/hub/model.rs.
