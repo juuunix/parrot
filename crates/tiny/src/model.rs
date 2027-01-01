@@ -1,6 +1,6 @@
 //! A speech-to-text model for one language or a few.
 use crate::decode::{Decoder, Token};
-use crate::file::File;
+use crate::file::{File, MISFIT};
 use crate::mel::Mel;
 use crate::words::Style;
 use crate::zap::{Zap, MOST_FRAMES};
@@ -44,7 +44,7 @@ impl Model {
         }).collect::<Res<Vec<_>>>()?;
         let owned: Vec<String> = (0..count).map(|k| f.texts.get(&format!("lang.{k}.own")).cloned().unwrap_or_default()).collect();
         let hints: Vec<Vec<f32>> = f.tensor("lang_embed.weight")?.1.chunks_exact(width).take(count).map(<[f32]>::to_vec).collect();
-        if hints.len() != count { return Err("the model file has settings that don't fit together".into()); }
+        if hints.len() != count { return Err(MISFIT.into()); }
         let level = |key: &str, usual: f32| f.texts.get(key).map_or(Ok(usual), |v| v.parse().map_err(|_| format!("the model file has no usable {key}")));
         Ok(Model { mel: Mel::kaldi(), encoder, hints, decoder: Decoder::load(&f, outputs, &owned)?, speech: (level("vad_on", 0.5)?, level("vad_off", 0.35)?), styles, pieces: f.pieces })
     }

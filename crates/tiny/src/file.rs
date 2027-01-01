@@ -3,6 +3,10 @@ use crate::math::Linear;
 use crate::Res;
 use std::collections::BTreeMap;
 
+/// What is wrong with a file we can't use
+pub const BROKEN: &str = "the model file is broken";
+pub const MISFIT: &str = "the model file has settings that don't fit together";
+
 /// The content of a model file. Unpacks it if the name ends in `.gz`.
 pub fn bytes(path: &std::path::Path) -> Res<Vec<u8>> {
     let failed = |e: String| format!("{}: {e}", path.display());
@@ -24,10 +28,10 @@ impl<'a> Reader<'a> {
     pub fn u8(&mut self) -> Res<u8> { Ok(self.take(1)?[0]) }
     fn u16(&mut self) -> Res<usize> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize) }
     pub fn u32(&mut self) -> Res<usize> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize) }
-    fn text(&mut self) -> Res<String> { let n = self.u16()?; String::from_utf8(self.take(n)?.to_vec()).map_err(|_| "the model file is broken".into()) }
+    fn text(&mut self) -> Res<String> { let n = self.u16()?; String::from_utf8(self.take(n)?.to_vec()).map_err(|_| BROKEN.into()) }
     fn align(&mut self) -> Res<()> { self.take((4 - self.at % 4) % 4).map(|_| ()) }
-    pub fn floats(&mut self, n: usize) -> Res<Vec<f32>> { Ok(self.take(n.checked_mul(4).ok_or("the model file is broken")?)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()) }
-    pub fn halves(&mut self, n: usize) -> Res<Vec<f32>> { Ok(self.take(n.checked_mul(2).ok_or("the model file is broken")?)?.chunks_exact(2).map(|c| half(u16::from_le_bytes(c.try_into().unwrap()))).collect()) }
+    pub fn floats(&mut self, n: usize) -> Res<Vec<f32>> { Ok(self.take(n.checked_mul(4).ok_or(BROKEN)?)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()) }
+    pub fn halves(&mut self, n: usize) -> Res<Vec<f32>> { Ok(self.take(n.checked_mul(2).ok_or(BROKEN)?)?.chunks_exact(2).map(|c| half(u16::from_le_bytes(c.try_into().unwrap()))).collect()) }
     pub fn ended(&self) -> bool { self.at == self.data.len() }
 }
 
@@ -78,18 +82,18 @@ impl<'a> File<'a> {
             let name = r.text()?;
             let integers = r.u8()? == 1;
             let shape = (0..r.u8()?).map(|_| r.u32()).collect::<Res<Vec<_>>>()?;
-            let count = shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or("the model file is broken")?;
+            let count = shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or(BROKEN)?;
             let values = if integers {
                 let (bits, group, small) = (r.u8()?, r.u32()?, r.u8()? == 1);
-                if count == 0 || group == 0 || shape.is_empty() || !(bits == 4 || bits == 8) { return Err("the model file is broken".into()); }
+                if count == 0 || group == 0 || shape.is_empty() || !(bits == 4 || bits == 8) { return Err(BROKEN.into()); }
                 let row = (count / shape[0]).div_ceil(group) * group;
-                let all = shape[0].checked_mul(row).ok_or("the model file is broken")?;
+                let all = shape[0].checked_mul(row).ok_or(BROKEN)?;
                 r.align()?;
                 let codes = r.take(if bits == 8 { all } else { all.div_ceil(2) })?;
                 r.align()?;
                 let scales = if small { r.halves(all / group)? } else { r.floats(all / group)? };
                 Values::Codes { bits, group, row, codes, scales }
-            } else { r.align()?; Values::Floats(r.take(count.checked_mul(4).ok_or("the model file is broken")?)?) };
+            } else { r.align()?; Values::Floats(r.take(count.checked_mul(4).ok_or(BROKEN)?)?) };
             tensors.insert(name, Tensor { shape, values });
         }
         let pieces = (0..r.u32()?).map(|_| r.text()).collect::<Res<Vec<_>>>()?;
@@ -117,7 +121,7 @@ impl<'a> File<'a> {
 
     pub fn linear_of(&self, weight: &str, bias: Option<&str>, inputs: usize) -> Res<Linear> {
         let (shape, w) = self.tensor(weight)?;
-        let outputs = *shape.first().ok_or("the model file is broken")?;
+        let outputs = *shape.first().ok_or(BROKEN)?;
         let b = match bias { Some(b) => self.values(b, outputs)?, None => Vec::new() };
         Linear::new(w, b, outputs, inputs).map_err(|e| format!("{e}: {weight}"))
     }

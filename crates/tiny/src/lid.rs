@@ -5,6 +5,7 @@ use crate::mel::Mel;
 use crate::{Res, RATE};
 use std::path::Path;
 
+const BROKEN: &str = "the language model is broken";
 /// Only this much is heard
 const LONGEST: usize = 30 * RATE;
 /// Samples per encoder frame (20 ms)
@@ -35,7 +36,7 @@ fn tensor(r: &mut Reader, rows: usize, cols: usize) -> Res<Vec<f32>> {
     let n = rows * cols;
     if !codes { return r.floats(n); }
     let group = r.u32()?;
-    if group == 0 || !n.is_multiple_of(group) { return Err("the language model is broken".into()); }
+    if group == 0 || !n.is_multiple_of(group) { return Err(BROKEN.into()); }
     let scales = r.halves(n / group)?;
     let raw = r.take(n.div_ceil(2))?;
     Ok((0..n).map(|i| (f32::from((raw[i / 2] >> (4 * (i % 2))) & 15) - 8.0) * scales[i / group]).collect())
@@ -75,14 +76,14 @@ impl Lid {
         let mut r = Reader::new(data);
         if r.take(4)? != b"TLID" || r.u32()? != 1 { return Err("not a language model this version can read".into()); }
         let (bands, d, heads, layers, count) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-        if heads == 0 || d < 4 || d % heads != 0 || d % 2 != 0 || d > 8192 || layers > 64 || count > 4096 || !(1..=1024).contains(&bands) { return Err("the language model is broken".into()); }
+        if heads == 0 || d < 4 || d % heads != 0 || d % 2 != 0 || d > 8192 || layers > 64 || count > 4096 || !(1..=1024).contains(&bands) { return Err(BROKEN.into()); }
         let feeds = (0..layers).map(|_| r.u32()).collect::<Res<Vec<_>>>()?;
-        if feeds.iter().any(|&f| f > 1 << 16) { return Err("the language model is broken".into()); }
+        if feeds.iter().any(|&f| f > 1 << 16) { return Err(BROKEN.into()); }
         let languages = (0..count).map(|_| {
             let n = r.u8()? as usize;
             // Close languages may follow after a zero byte
             let name = r.take(n)?.split(|&b| b == 0).next().unwrap_or_default();
-            String::from_utf8(name.to_vec()).map_err(|_| "the language model is broken".into())
+            String::from_utf8(name.to_vec()).map_err(|_| BROKEN.into())
         }).collect::<Res<Vec<_>>>()?;
         let mel = Mel::whisper(Linear::new(r.floats(bands * 201)?, Vec::new(), bands, 201)?);
         let convs = [linear(&mut r, d, bands * 3, true)?, linear(&mut r, d, d * 3, true)?];
@@ -92,7 +93,7 @@ impl Lid {
             norm_feed: norm(r, d)?, into: linear(r, feed, d, true)?, back: linear(r, d, feed, true)?,
         })).collect::<Res<_>>()?;
         let lid = Lid { mel, heads, languages, convs, layers, norm: norm(r, d)?, pool: linear(r, 1, d, true)?, norm_pool: norm(r, d)?, out: linear(r, count, d, true)? };
-        if r.ended() { Ok(lid) } else { Err("the language model is broken".into()) }
+        if r.ended() { Ok(lid) } else { Err(BROKEN.into()) }
     }
 
     /// Languages it knows, in the order of `hear`'s result. One of them is "other".

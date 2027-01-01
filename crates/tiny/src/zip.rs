@@ -1,5 +1,5 @@
 //! The older of the two encoders (Zipformer).
-use crate::file::File;
+use crate::file::{File, BROKEN};
 use crate::math::*;
 use crate::zap::{attention, Feed, Front, MOST_FRAMES};
 use crate::Res;
@@ -190,14 +190,14 @@ fn average(x: &[f32], width: usize, weights: &[f32]) -> Vec<f32> {
 impl Zip {
     pub fn load(f: &File) -> Res<Zip> {
         let distances = distances(f.size("pos_dim")?);
-        let shares = |name: &str| -> Res<Vec<f32>> { let mut v = f.tensor(name)?.1; if v.is_empty() { return Err("the model file is broken".into()); } softmax(&mut v); Ok(v) };
+        let shares = |name: &str| -> Res<Vec<f32>> { let mut v = f.tensor(name)?.1; if v.is_empty() { return Err(BROKEN.into()); } softmax(&mut v); Ok(v) };
         let stacks = (0..f.size("n_stacks")?).map(|s| {
             let (width, join) = (f.size(&format!("encoder_dim.{s}"))?, f.size(&format!("downsampling_factor.{s}"))?);
             let name = format!("encoder.encoders.{s}");
             let inner = if join == 1 { name.clone() } else { format!("{name}.encoder") };
             Ok(Stack {
                 width,
-                join: if join == 1 { Vec::new() } else { shares(&format!("{name}.downsample.bias")).and_then(|j| if j.len() == join { Ok(j) } else { Err("the model file is broken".into()) })? },
+                join: if join == 1 { Vec::new() } else { shares(&format!("{name}.downsample.bias")).and_then(|j| if j.len() == join { Ok(j) } else { Err(BROKEN.into()) })? },
                 keep: if join == 1 { Vec::new() } else { f.values(&format!("{name}.out_combiner.bypass_scale"), width)? },
                 layers: (0..f.size(&format!("num_encoder_layers.{s}"))?).map(|l| Layer::load(f, &format!("{inner}.layers.{l}"), s, width, &distances)).collect::<Res<_>>()?,
             })

@@ -1,5 +1,5 @@
 //! The newer of the two encoders (Zapformer). Also holds the parts both encoders share.
-use crate::file::File;
+use crate::file::{File, MISFIT};
 use crate::math::*;
 use crate::mel::BINS;
 use crate::Res;
@@ -338,7 +338,7 @@ impl Zap {
         }).collect::<Res<Vec<Stack>>>()?;
         let join = if f.numbers.contains_key("output_downsampling_factor") { f.size("output_downsampling_factor")? } else { 2 };
         let longest_join = stacks.iter().map(|s| s.join).max().unwrap_or(1);
-        if longest_join % join != 0 { return Err("the model file has settings that don't fit together".into()); }
+        if longest_join % join != 0 { return Err(MISFIT.into()); }
         Ok(Zap { front: Front::load(f, ["encoder_embed.conv.0", "encoder_embed.conv.3", "encoder_embed.conv.5"], [16, 64, CHANNELS], width, swash, swash)?, stacks, norm: RowNorm::load(f, "encoder.out_norm")?, width, join, longest_join })
     }
 

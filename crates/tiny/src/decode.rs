@@ -1,5 +1,5 @@
 //! Turns the encoder's output into text pieces. Keeps several candidate texts and picks the likeliest at the end.
-use crate::file::File;
+use crate::file::{File, BROKEN, MISFIT};
 use crate::math::*;
 use crate::Res;
 use std::cell::RefCell;
@@ -45,6 +45,74 @@ pub struct Decoder {
     /// For each language, the pieces it may write
     out: Vec<(Linear, Vec<u32>)>,
     length: Option<Linear>,
+}
+
+impl Memory {
+    fn load(f: &File, width: usize) -> Res<Memory> {
+        let mut from_piece = f.linear_of("decoder.lstm.weight_ih_l0", Some("decoder.lstm.bias_ih_l0"), width)?;
+        let size = from_piece.outputs / 4;
+        add(&mut from_piece.b, &f.values("decoder.lstm.bias_hh_l0", 4 * size)?);
+        Ok(Memory {
+            from_piece,
+            from_state: f.linear_of("decoder.lstm.weight_hh_l0", None, size)?,
+            out: f.linear_of("decoder.lstm_proj.weight", None, size)?,
+            share: f.value("decoder.lstm_gate_m.g")?,
+        })
+    }
+}
+
+impl Second {
+    fn load(f: &File, width: usize, reach: usize) -> Res<Second> {
+        Ok(Second {
+            near: turn(&f.values("decoder.conv2_dw.weight", width * reach)?, reach),
+            bias: f.values("decoder.conv2_dw.bias", width)?,
+            into: f.linear_to("decoder.conv2_in", width, width)?,
+            back: f.linear_to("decoder.conv2_out", width / 2, width)?,
+            share: f.value("decoder.conv2_gate.g")?,
+        })
+    }
+}
+
+impl TurnEnd {
+    fn load(f: &File, sound_width: usize, width: usize) -> Res<TurnEnd> {
+        let (frame, text) = (f.linear("eou_head.e.0", sound_width)?, f.linear("eou_head.d.0", width)?);
+        let hidden = f.linear("eou_head.out.0", 2 * frame.outputs + text.outputs)?;
+        Ok(TurnEnd {
+            place: f.values("eou_head.pos", TURN_FRAMES * frame.outputs)?,
+            weight: f.linear_to("eou_head.att", frame.outputs, 1)?,
+            out: f.linear_to("eou_head.out.2", hidden.outputs, 1)?,
+            frame, text, hidden,
+        })
+    }
+}
+
+/// The weights of `Decoder::look`, turned from output x input x place to place x group x input x output
+fn near(f: &File, width: usize, places: usize) -> Res<Vec<f32>> {
+    let raw = f.values("decoder.conv.weight", width * 4 * places)?;
+    Ok((0..raw.len()).map(|i| {
+        let (place, output, input) = (i / (width * 4), i / 16 % (width / 4) * 4 + i % 4, i % 16 / 4);
+        raw[(output * 4 + input) * places + place]
+    }).collect())
+}
+
+/// For each language, the layer that gives the odds of the pieces it may write, and those pieces.
+/// The pieces come in blocks: one that every language shares, then one for each language. In some files the first language's block serves every language too.
+fn outputs(f: &File, joint: usize, known: usize, owned: &[String]) -> Res<Vec<(Linear, Vec<u32>)>> {
+    let all = f.linear("joiner.output_linear", joint)?;
+    let (shared, block) = (f.number("shared")?, f.number("lang_size")?);
+    let used = shared + owned.len() * block;
+    if shared + block == 0 || used > all.outputs.min(known) || all.outputs > f.pieces.len() || all.b.is_empty() { return Err(MISFIT.into()); }
+    let first_serves_all = f.numbers.get("first_block_all").is_none_or(|&v| v != 0);
+    Ok((0..owned.len()).map(|k| {
+        let mine: BTreeSet<char> = owned[k].chars().collect();
+        let others: BTreeSet<char> = owned.iter().flat_map(|o| o.chars()).filter(|c| !mine.contains(c)).collect();
+        let mut ids: Vec<usize> = (0..if first_serves_all || k == 0 { shared + block } else { shared }).collect();
+        if k > 0 { ids.extend(shared + k * block..shared + (k + 1) * block); }
+        ids.retain(|&i| !f.pieces[i].chars().any(|c| others.contains(&c)));
+        let pick = |row: &[f32]| ids.iter().map(|&i| row[i]).collect::<Vec<f32>>();
+        let layer = Linear { outputs: ids.len(), inputs: joint, w: all.w.chunks_exact(all.outputs).flat_map(pick).collect(), b: pick(&all.b) };
+        (layer, ids.into_iter().map(|i| i as u32).collect())
+    }).collect())
 }
 
 /// What the decoder knows after some text
@@ -97,54 +165,26 @@ impl Decoder {
     /// `owned`: for each language, letters that only it may write (of those some language claims)
     pub fn load(f: &File, sound_width: usize, owned: &[String]) -> Res<Decoder> {
         let (shape, pieces) = f.tensor("decoder.embedding.weight")?;
-        let (&known, sizes) = shape.split_first().ok_or("the model file is broken")?;
+        let (&known, sizes) = shape.split_first().ok_or(BROKEN)?;
         let width = sizes.iter().product::<usize>();
         let context = f.size("context")?;
-        if width == 0 || width % 4 != 0 || context > 16 { return Err("the model file has settings that don't fit together".into()); }
+        // How many places the second look takes
         let reach = if f.numbers.contains_key("dec_conv2_k") { f.number("dec_conv2_k")?.max(1) } else { 1 };
-        if reach > context { return Err("the model file has settings that don't fit together".into()); }
-        let second = if reach == 1 { None } else {
-            Some(Second {
-                near: turn(&f.values("decoder.conv2_dw.weight", width * reach)?, reach), bias: f.values("decoder.conv2_dw.bias", width)?,
-                into: f.linear_to("decoder.conv2_in", width, width)?, back: f.linear_to("decoder.conv2_out", width / 2, width)?, share: f.value("decoder.conv2_gate.g")?,
-            })
-        };
-        let memory = if !f.has("decoder.lstm.weight_ih_l0") { None } else {
-            let mut from_piece = f.linear_of("decoder.lstm.weight_ih_l0", Some("decoder.lstm.bias_ih_l0"), width)?;
-            let size = from_piece.outputs / 4;
-            add(&mut from_piece.b, &f.values("decoder.lstm.bias_hh_l0", 4 * size)?);
-            Some(Memory { from_piece, from_state: f.linear_of("decoder.lstm.weight_hh_l0", None, size)?, out: f.linear_of("decoder.lstm_proj.weight", None, size)?, share: f.value("decoder.lstm_gate_m.g")? })
-        };
-        let turn_end = if !f.has("eou_head.e.0.weight") { None } else {
-            let (frame, text) = (f.linear("eou_head.e.0", sound_width)?, f.linear("eou_head.d.0", width)?);
-            let hidden = f.linear("eou_head.out.0", 2 * frame.outputs + text.outputs)?;
-            Some(TurnEnd { place: f.values("eou_head.pos", TURN_FRAMES * frame.outputs)?, weight: f.linear_to("eou_head.att", frame.outputs, 1)?, out: f.linear_to("eou_head.out.2", hidden.outputs, 1)?, frame, text, hidden })
-        };
-        let count = owned.len();
-        let language = if f.has("lang_dec.weight") { f.tensor("lang_dec.weight")?.1.chunks_exact(width).take(count).map(<[f32]>::to_vec).collect() } else { Vec::new() };
+        if width == 0 || width % 4 != 0 || context > 16 || reach > context { return Err(MISFIT.into()); }
         let sound_in = f.linear("joiner.encoder_proj", sound_width)?;
         let joint = sound_in.outputs;
-        let all = f.linear("joiner.output_linear", joint)?;
-        // Pieces every language shares, then a block for each language. In some files the first block also serves every language
-        let (shared, block) = (f.number("shared")? as u32, f.number("lang_size")? as u32);
-        if shared + block == 0 || (shared + count as u32 * block) as usize > all.outputs.min(known) || all.outputs > f.pieces.len() || all.b.is_empty() { return Err("the model file has settings that don't fit together".into()); }
-        let first_serves_all = f.numbers.get("first_block_all").is_none_or(|&v| v != 0);
-        let out = (0..count as u32).map(|k| {
-            let mine: BTreeSet<char> = owned[k as usize].chars().collect();
-            let others: BTreeSet<char> = owned.iter().flat_map(|o| o.chars()).filter(|c| !mine.contains(c)).collect();
-            let mut ids: Vec<u32> = (0..if first_serves_all || k == 0 { shared + block } else { shared }).collect();
-            if k > 0 { ids.extend(shared + k * block..shared + (k + 1) * block); }
-            ids.retain(|&i| !f.pieces[i as usize].chars().any(|c| others.contains(&c)));
-            let pick = |row: &[f32]| ids.iter().map(|&i| row[i as usize]).collect::<Vec<f32>>();
-            Ok((Linear { outputs: ids.len(), inputs: joint, w: all.w.chunks_exact(all.outputs).flat_map(pick).collect(), b: pick(&all.b) }, ids))
-        }).collect::<Res<Vec<_>>>()?;
         let length = if f.has("joiner.duration_linear.weight") { Some(f.linear("joiner.duration_linear", joint)?) } else { None };
-        if length.as_ref().is_some_and(|l| l.outputs < 2) { return Err("the model file has settings that don't fit together".into()); }
-        // From output x input x place to place x group x input x output
-        let places = context + 1 - reach;
-        let raw = f.values("decoder.conv.weight", width * 4 * places)?;
-        let near = (0..raw.len()).map(|i| { let (o, at) = (i / 16 % (width / 4) * 4 + i % 4, i % 16 / 4); raw[(o * 4 + at) * places + i / (width * 4)] }).collect();
-        Ok(Decoder { near, pieces, width, context, second, memory, turn_end, language, text_in: f.linear_to("joiner.decoder_proj", width, joint)?, sound_in, out, length })
+        if length.as_ref().is_some_and(|l| l.outputs < 2) { return Err(MISFIT.into()); }
+        let language = if f.has("lang_dec.weight") { f.tensor("lang_dec.weight")?.1.chunks_exact(width).take(owned.len()).map(<[f32]>::to_vec).collect() } else { Vec::new() };
+        Ok(Decoder {
+            near: near(f, width, context + 1 - reach)?,
+            second: if reach > 1 { Some(Second::load(f, width, reach)?) } else { None },
+            memory: if f.has("decoder.lstm.weight_ih_l0") { Some(Memory::load(f, width)?) } else { None },
+            turn_end: if f.has("eou_head.e.0.weight") { Some(TurnEnd::load(f, sound_width, width)?) } else { None },
+            text_in: f.linear_to("joiner.decoder_proj", width, joint)?,
+            out: outputs(f, joint, known, owned)?,
+            pieces, width, context, language, sound_in, length,
+        })
     }
 
     pub fn finds_turn_end(&self) -> bool { self.turn_end.is_some() }
