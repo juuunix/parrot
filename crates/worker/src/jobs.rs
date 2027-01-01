@@ -1,5 +1,6 @@
 //! Files that record the queued jobs and the transcribed chunks.
 use crate::fail::Why;
+use crate::spoken::Run;
 use crate::whisper::Heard;
 use crate::youtube::Video;
 use std::io::{self, Write};
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 use parrot_core::files::Files;
 use parrot_core::json::{obj, Json};
 use parrot_core::link::is_video_id;
+use parrot_core::model::{MODEL_NAME, TINY_NAME};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Waiting, Downloading, Transcribing, Failed }
@@ -20,6 +22,15 @@ pub enum From { App, Ai }
 
 impl From { pub fn name(self) -> &'static str { match self { From::App => "app", From::Ai => "ai" } } }
 
+/// A model the user can choose
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine { Tiny, Whisper }
+
+impl Engine {
+    pub fn name(self) -> &'static str { match self { Engine::Tiny => TINY_NAME, Engine::Whisper => MODEL_NAME } }
+    pub fn from_name(name: &str) -> Option<Engine> { [Engine::Tiny, Engine::Whisper].into_iter().find(|e| e.name() == name) }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub video: Video,
@@ -28,6 +39,10 @@ pub struct Job {
     pub from: From,
     /// The language the user chose. Detected if `None`
     pub language: Option<String>,
+    /// The model it is transcribed with, set when it starts. It stays the same to the end, whatever the settings become
+    pub model: Option<Engine>,
+    /// Which language is spoken where. Empty until that is known
+    pub runs: Vec<Run>,
     /// Whether this redoes an existing transcript. The old one is replaced once this is done
     pub redo: bool,
     pub error: Option<Why>,
@@ -42,7 +57,7 @@ impl Job {
         let v = &self.video;
         obj([("videoId", v.id.as_str().into()), ("title", v.title.as_str().into()), ("channel", v.channel.as_str().into()), ("duration", v.seconds.into()),
             ("uploadDate", v.uploaded.as_str().into()), ("state", self.state.name().into()), ("order", self.order.into()), ("from", self.from.name().into()),
-            ("language", self.language.clone().into()), ("redo", self.redo.into()), ("error", self.error.map(|w| w.code()).into()), ("reason", self.error.map(|w| w.key()).into()),
+            ("language", self.language.clone().into()), ("model", self.model.map(Engine::name).into()), ("runs", self.runs.iter().map(Run::to_json).collect::<Vec<_>>().into()), ("redo", self.redo.into()), ("error", self.error.map(|w| w.code()).into()), ("reason", self.error.map(|w| w.key()).into()),
             ("failedAt", self.failed_at.into()), ("requestId", self.request.as_str().into())])
     }
 
@@ -53,7 +68,8 @@ impl Job {
         Some(Job {
             video: Video { id: id.to_string(), title: text("title"), channel: text("channel"), seconds: j.num("duration")?, uploaded: text("uploadDate") },
             state, order: j.num("order")?, from: match j.str("from")? { "app" => From::App, "ai" => From::Ai, _ => return None },
-            language: j.str("language").map(str::to_string), redo: j.get("redo") == Some(&Json::Bool(true)), error: j.str("reason").map(Why::from_key), failed_at: j.num("failedAt"), request: text("requestId"),
+            language: j.str("language").map(str::to_string), model: j.str("model").and_then(Engine::from_name),
+            runs: j.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(Run::from_json).collect()).unwrap_or_default(), redo: j.get("redo") == Some(&Json::Bool(true)), error: j.str("reason").map(Why::from_key), failed_at: j.num("failedAt"), request: text("requestId"),
         })
     }
 }
@@ -172,7 +188,7 @@ mod tests {
 
     fn job(id: &str, order: f64) -> Job {
         Job { video: Video { id: id.into(), title: "뇌 \"🧠\"\n".into(), channel: "채널".into(), seconds: 12.5, uploaded: "2016-06-08".into() }, state: State::Failed, order, from: From::Ai,
-            language: Some("ko".into()), redo: true, error: Some(Why::Crashed), failed_at: Some(1_798_000_000_123.0), request: "r".into() }
+            language: Some("ko".into()), model: Some(Engine::Tiny), runs: vec![Run { start: 0.0, end: 12.5, language: "ko".into() }], redo: true, error: Some(Why::Crashed), failed_at: Some(1_798_000_000_123.0), request: "r".into() }
     }
 
     #[test]

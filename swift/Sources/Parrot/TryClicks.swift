@@ -121,7 +121,7 @@ final class Hand {
                     case "jobs": await app.loadJobs()
                     case "lists": app.drawLists()
                     case "note": if let j = app.jobs.first { Shell.shared.onNews?("job.changed", ["videoId": j.videoId, "title": j.title, "channel": j.channel, "duration": j.duration, "state": j.state, "order": j.order, "progress": Double(Int(n) % 100) / 100, "redo": j.redo]) }
-                    case "setup": Shell.shared.onNews?("setup.changed", ["ready": false, "state": "downloading", "size": 1_100_000_000, "got": n * 1e6, "library": app.setup?.library ?? "", "models": [["name": "large-v3", "size": 1_100_000_000]]])
+                    case "setup": Shell.shared.onNews?("setup.changed", ["ready": false, "target": "TinyASR", "state": "downloading", "size": 1_100_000_000, "got": n * 1e6, "library": app.setup?.library ?? "", "models": [["name": "TinyASR", "size": 1_100_000_000]]])
                     case "stopped": Shell.shared.onNews?("setup.changed", ["ready": false, "state": "stopped", "size": 1_100_000_000, "got": n * 1e6, "library": app.setup?.library ?? "", "models": [Obj]()])
                     case "top": app.drawTop()
                     case "main": app.drawMain()

@@ -1,11 +1,12 @@
 //! Transcription. Runs in a separate process started by the worker, so a crash doesn't take the worker down and its memory is freed when it ends.
 //!
 //! The process writes one JSON value per line to stdout. When stdin closes the parent has died, so it exits.
-use crate::chunks::{chunks, quietest, speech};
+use crate::chunks::{chunks, quietest, speech, Span};
 use crate::child::Stop;
 use crate::fail::{fail, Fail, Why};
-use crate::jobs::Part;
-use crate::text::repeats;
+use crate::jobs::{Engine, Part};
+use crate::spoken::{pieces, runs, Run};
+use crate::text::{repeats, sentence_ended};
 use crate::wav::{Wav, RATE};
 use crate::whisper::{Heard, Model, Vad, VAD_WINDOW};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use parrot_core::files::Files;
 use parrot_core::json::{obj, Json};
-use parrot_core::model::{MODEL, VAD};
+use parrot_core::model::{pack_for, LID, MODEL, VAD};
 
 /// With less speech than this in the whole video, we don't transcribe
 const LEAST_SPEECH: f64 = 5.0;
@@ -36,7 +37,10 @@ pub enum News {
     Probs(Vec<f32>),
     /// Seconds of speech, and the start and end of each chunk
     Speech { seconds: f64, spans: Vec<(f64, f64)> },
-    Language(String),
+    /// How much of finding the languages is done, 0 to 1
+    Checked(f64),
+    /// Which language is spoken where
+    Runs(Vec<Run>),
     Part(usize, Part),
 }
 
@@ -46,7 +50,8 @@ impl News {
             // Written as raw bits, because decimal text could change the values
             News::Probs(p) => obj([("probs", p.iter().map(|p| format!("{:08x}", p.to_bits())).collect::<String>().into())]),
             News::Speech { seconds, spans } => obj([("speech", (*seconds).into()), ("spans", spans.iter().map(|s| vec![s.0, s.1]).collect::<Vec<_>>().into())]),
-            News::Language(l) => obj([("language", l.as_str().into())]),
+            News::Checked(done) => obj([("checked", (*done).into())]),
+            News::Runs(runs) => obj([("runs", runs.iter().map(Run::to_json).collect::<Vec<_>>().into())]),
             News::Part(index, part) => part.to_json(*index),
         }
     }
@@ -60,7 +65,10 @@ impl News {
             let spans = j.get("spans")?.as_arr()?.iter().map(|s| match s.as_arr()? { [a, b] => Some((a.as_num()?, b.as_num()?)), _ => None });
             return Some(News::Speech { seconds, spans: spans.collect::<Option<_>>()? });
         }
-        if let Some(l) = j.str("language") { return Some(News::Language(l.to_string())); }
+        if let Some(done) = j.num("checked") { return Some(News::Checked(done)); }
+        if let Some(runs) = j.get("runs") {
+            return runs.as_arr()?.iter().map(Run::from_json).collect::<Option<_>>().map(News::Runs);
+        }
         Part::from_json(j).map(|(index, part)| News::Part(index, part))
     }
 }
@@ -79,10 +87,13 @@ fn saved_probs(path: &Path, samples: usize) -> Option<Vec<f32>> {
 }
 
 /// Speech probabilities, computed from the start of the audio
-fn new_probs(wav: &Wav, vad: &Path) -> Result<Vec<f32>, String> {
+fn new_probs(wav: &Wav, vad: &Path, done: &mut dyn FnMut(f64) -> Result<(), String>) -> Result<Vec<f32>, String> {
     let mut vad = Vad::open(vad)?;
     let (mut probs, piece) = (Vec::new(), VAD_WINDOW * 1000);
-    for from in (0..wav.len()).step_by(piece) { probs.extend(vad.next(&wav.read(from, from + piece).map_err(|e| e.to_string())?)?); }
+    for from in (0..wav.len()).step_by(piece) {
+        probs.extend(vad.next(&wav.read(from, from + piece).map_err(|e| e.to_string())?)?);
+        done(((from + piece) as f64 / wav.len() as f64).min(1.0))?;
+    }
     Ok(probs)
 }
 
@@ -102,37 +113,94 @@ fn tell(news: News) -> Result<(), String> {
     writeln!(out, "{}", news.to_json()).and_then(|()| out.flush()).map_err(|e| e.to_string())
 }
 
-/// Work done in the transcription process. The first `skip` chunks are already transcribed, so they are skipped.
-pub fn child(wav: &Path, model: &Path, vad: &Path, skip: usize, language: Option<&str>) -> Result<(), String> {
+/// Speech probabilities of the whole recording. Reports them if they had to be computed.
+fn probs_of(path: &Path, wav: &Wav, vad: &Path, done: &mut dyn FnMut(f64) -> Result<(), String>) -> Result<Vec<f32>, String> {
+    if let Some(probs) = saved_probs(&probs_path(path, vad), wav.len()) { return Ok(probs); }
+    let probs = new_probs(wav, vad, done)?;
+    tell(News::Probs(probs.clone()))?;
+    Ok(probs)
+}
+
+/// How much of the time for finding the languages goes to finding speech
+const FINDING_SPEECH: f64 = 0.65;
+
+/// Finds which language is spoken where, in its own process like `child`
+pub fn plan(path: &Path, vad: &Path, lid: &Path) -> Result<(), String> {
     end_with_parent();
-    let read = |w: &Wav, a: f64, b: f64| w.read((a * RATE as f64) as usize, (b * RATE as f64) as usize).map_err(|e| e.to_string());
+    let wav = Wav::open(path).map_err(|e| e.to_string())?;
+    let spans = speech(&probs_of(path, &wav, vad, &mut |p| tell(News::Checked(p * FINDING_SPEECH)))?, VAD_WINDOW as f64 / RATE as f64);
+    tell(News::Speech { seconds: spans.iter().map(|s| s.1 - s.0).sum(), spans: Vec::new() })?;
+    let lid = parrot_tiny::Lid::open(lid)?;
+    let pieces = pieces(&spans);
+    let heard = pieces.iter().enumerate().map(|(i, &(a, b))| {
+        let odds = lid.hear(&wav.read((a * RATE as f64) as usize, (b * RATE as f64) as usize).map_err(|e| e.to_string())?);
+        let (at, &p) = odds.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).ok_or("the language model knows no languages")?;
+        // Regional variants share one model
+        let language = lid.languages()[at].split(['-', '_']).next().unwrap_or_default().to_string();
+        tell(News::Checked(FINDING_SPEECH + (1.0 - FINDING_SPEECH) * (i + 1) as f64 / pieces.len() as f64))?;
+        Ok(((a, b), Some(language).filter(|l| l != "other"), p))
+    }).collect::<Result<Vec<_>, String>>()?;
+    tell(News::Runs(runs(&heard, wav.len() as f64 / RATE as f64)))
+}
 
-    let saved = probs_path(wav, vad);
-    let wav = Wav::open(wav).map_err(|e| e.to_string())?;
+/// What to transcribe, with which model, and how much of it is done
+pub struct Order<'a> { pub engine: Engine, pub runs: &'a [Run], pub parts: &'a [Part] }
+
+/// The model file for a run
+fn file_for(engine: Engine, language: &str) -> Result<&'static str, String> {
+    match engine { Engine::Whisper => Ok(MODEL.0), Engine::Tiny => pack_for(language).map(|p| p.file.0).ok_or_else(|| format!("no model for {language}")) }
+}
+
+impl Order<'_> {
+    fn to_json(&self, files: &Files) -> Result<Json, String> {
+        let runs = self.runs.iter().map(|r| {
+            // Whisper doesn't know these. Use the closest language it does
+            let language = match (self.engine, r.language.as_str()) { (Engine::Whisper, "ky") => "kk", (Engine::Whisper, "kmr") => "tr", (Engine::Whisper, "ckb") => "fa", (_, l) => l };
+            let Json::Obj(mut run) = (Run { language: language.to_string(), ..r.clone() }).to_json() else { return Err("not a run".to_string()) };
+            run.push(("model".into(), files.data().join(file_for(self.engine, &r.language)?).to_string_lossy().into_owned().into()));
+            Ok(Json::Obj(run))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let last = self.parts.last();
+        // Whether what is written so far ends with a whole sentence
+        let whole = last.and_then(|p| p.segments.last()).is_none_or(|s| sentence_ended(&s.text));
+        Ok(obj([("engine", self.engine.name().into()), ("runs", runs.into()), ("kept", self.parts.len().into()), ("end", last.map(|p| p.end).into()), ("whole", whole.into())]))
+    }
+}
+
+/// Work done in the transcription process. Goes on after the chunks that are already done.
+pub fn child(path: &Path, vad: &Path, order: &str) -> Result<(), String> {
+    end_with_parent();
+    let order = Json::parse(order).map_err(|e| format!("{e:?}"))?;
+    let runs = order.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(|r| Some((Run::from_json(r)?, PathBuf::from(r.str("model")?)))).collect::<Option<Vec<_>>>()).ok_or("no languages given")?;
+    let (kept, end) = (order.num("kept").unwrap_or(0.0) as usize, order.num("end"));
+    let wav = Wav::open(path).map_err(|e| e.to_string())?;
+    let probs = probs_of(path, &wav, vad, &mut |_| Ok(()))?;
+    match order.str("engine").and_then(Engine::from_name).ok_or("unknown model")? {
+        Engine::Whisper => with_whisper(&wav, &probs, &runs, kept),
+        Engine::Tiny => with_tiny(&wav, &probs, &runs, kept, end.map(|e| (e, order.get("whole") == Some(&Json::Bool(true))))),
+    }
+}
+
+fn with_whisper(wav: &Wav, probs: &[f32], runs: &[(Run, PathBuf)], skip: usize) -> Result<(), String> {
     let step = VAD_WINDOW as f64 / RATE as f64;
-    let probs = if let Some(probs) = saved_probs(&saved, wav.len()) { probs } else {
-        let probs = new_probs(&wav, vad)?;
-        tell(News::Probs(probs.clone()))?;
-        probs
-    };
-    let spans = speech(&probs, step);
-    let parts = chunks(&spans, &probs, step);
-    tell(News::Speech { seconds: spans.iter().fold(0.0, |sum, s| sum + s.1 - s.0), spans: parts.clone() })?;
-    let Some(&first) = parts.first() else { return Ok(()) };
-
-    let mut model = Model::open(model)?;
-    let language = match language { Some(l) => l.to_string(), None => model.language(&read(&wav, first.0, first.1)?).ok_or("couldn’t detect the language")? };
-    tell(News::Language(language.clone()))?;
-
-    let mut hear = |a: f64, b: f64| -> Result<Vec<Heard>, String> {
-        let found = model.transcribe(&read(&wav, a, b)?, &language)?;
-        Ok(found.into_iter().map(|h| Heard { start: (a + h.start).min(b), end: (a + h.end).min(b), text: h.text }).collect())
-    };
-    for (index, &(start, end)) in parts.iter().enumerate().skip(skip) {
+    let spans = speech(probs, step);
+    let mut parts = Vec::new();
+    for (run, _) in runs {
+        let inside: Vec<Span> = spans.iter().map(|s| (s.0.max(run.start), s.1.min(run.end))).filter(|s| s.1 > s.0).collect();
+        parts.extend(chunks(&inside, probs, step).into_iter().map(|p| (p, run.language.as_str())));
+    }
+    tell(News::Speech { seconds: spans.iter().map(|s| s.1 - s.0).sum(), spans: parts.iter().map(|p| p.0).collect() })?;
+    let Some((_, file)) = runs.first().filter(|_| parts.len() > skip) else { return Ok(()) };
+    let mut model = Model::open(file)?;
+    for (index, &((start, end), language)) in parts.iter().enumerate().skip(skip) {
+        let mut hear = |a: f64, b: f64| -> Result<Vec<Heard>, String> {
+            let found = model.transcribe(&wav.read((a * RATE as f64) as usize, (b * RATE as f64) as usize).map_err(|e| e.to_string())?, language)?;
+            Ok(found.into_iter().map(|h| Heard { start: (a + h.start).min(b), end: (a + h.end).min(b), text: h.text }).collect())
+        };
         let mut segments = hear(start, end)?;
         if repeats(&segments) {
             let length = end - start;
-            let middle = quietest(&probs, step, start + length * 0.3, end - length * 0.3);
+            let middle = quietest(probs, step, start + length * 0.3, end - length * 0.3);
             segments = hear(start, middle)?;
             segments.extend(hear(middle, end)?);
         }
@@ -141,11 +209,57 @@ pub fn child(wav: &Path, model: &Path, vad: &Path, skip: usize, language: Option
     Ok(())
 }
 
-/// Called from the worker. Calls `news` for each event. If `news` returns `false`, stops and returns `false`; returns `true` when it runs to the end.
-pub fn run(files: &Files, wav: &Path, skip: usize, language: Option<&str>, stop: &Stop, news: &mut dyn FnMut(News) -> Result<bool, Fail>) -> Result<bool, Fail> {
+/// `done`: where the finished chunks end, and whether that is the end of a sentence
+fn with_tiny(wav: &Wav, probs: &[f32], runs: &[(Run, PathBuf)], kept: usize, done: Option<(f64, bool)>) -> Result<(), String> {
+    let mut index = kept;
+    let mut open: Option<(&Path, parrot_tiny::Model)> = None;
+    for (run, file) in runs.iter().filter(|(r, _)| done.is_none_or(|d| d.0 < r.end - 0.02)) {
+        // One at a time, to keep memory low. Loading takes less than half a second
+        if open.as_ref().is_some_and(|o| o.0 != file) { drop(open.take()); }
+        let (_, model) = match &mut open { Some(o) => o, none => none.insert((file, parrot_tiny::Model::open(file)?)) };
+        let language = model.language(&run.language).ok_or_else(|| format!("the model doesn’t know {}", run.language))?;
+        let flags = parrot_tiny::flags(probs, VAD_WINDOW, model.speech);
+        let read = |a: usize, b: usize| wav.read(a, b).map_err(|e| e.to_string());
+        let mut hearing = parrot_tiny::Hearing::new(model, language, &flags, &read, (run.start, run.end), done.filter(|d| d.0 > run.start));
+        while let Some(piece) = hearing.next_piece()? {
+            tell(News::Part(index, Part { start: piece.start, end: piece.end, segments: sentences(&piece.words) }))?;
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Puts words together into sentences
+fn sentences(words: &[parrot_tiny::Word]) -> Vec<Heard> {
+    let mut out: Vec<Heard> = Vec::new();
+    let mut open = false;
+    for w in words {
+        match out.last_mut().filter(|_| open) {
+            Some(s) => { if !w.joined { s.text.push(' '); } s.text.push_str(&w.text); s.end = w.end; }
+            None => out.push(Heard { start: w.start, end: w.end, text: w.text.clone() }),
+        }
+        open = !sentence_ended(&w.text);
+    }
+    out
+}
+
+type Tell<'a> = dyn FnMut(News) -> Result<bool, Fail> + 'a;
+
+/// Finds which language is spoken where
+pub fn find_runs(files: &Files, wav: &Path, stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
+    start(&["plan".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str(), files.data().join(LID.0).as_os_str()], stop, news)
+}
+
+/// Transcribes what `order` leaves to do
+pub fn run(files: &Files, wav: &Path, order: &Order, stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
+    let order = order.to_json(files).or_else(|e| fail(Why::Unknown, e))?.to_string();
+    start(&["listen".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str(), order.as_ref()], stop, news)
+}
+
+/// Runs this program for one of the above. Calls `news` for each event. If `news` returns `false`, stops and returns `false`; returns `true` when it runs to the end.
+fn start(args: &[&std::ffi::OsStr], stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg("listen").arg(wav).arg(files.data().join(MODEL.0)).arg(files.data().join(VAD.0)).arg(skip.to_string()).arg(language.unwrap_or("auto"))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut run = stop.spawn(&mut command)?;
     let out = BufReader::new(run.child.stdout.take().expect("pipe"));
     let mut errors = run.child.stderr.take().expect("pipe");
@@ -177,13 +291,21 @@ mod tests {
 
     #[test]
     fn news_survives_the_trip() {
-        for n in [News::Probs(vec![0.0, 0.1 + 0.2, 1.0 / 3.0, 1.0]), News::Speech { seconds: 12.5, spans: vec![(0.1 + 0.2, 28.0)] }, News::Language("ko".into()),
+        for n in [News::Probs(vec![0.0, 0.1 + 0.2, 1.0 / 3.0, 1.0]), News::Speech { seconds: 12.5, spans: vec![(0.1 + 0.2, 28.0)] },
+            News::Checked(0.65), News::Runs(vec![Run { start: 0.0, end: 0.1 + 0.2, language: "ko".into() }]),
             News::Part(2, Part { start: 1.25, end: 9.0, segments: vec![Heard { start: 1.5, end: 2.0, text: "그는 \"뇌\"라고\n했다 🧠".into() }] })] {
             let line = n.to_json().to_string();
             assert!(!line.contains('\n'));
             assert_eq!(News::from_json(&Json::parse(&line).unwrap()), Some(n));
         }
         assert_eq!(News::from_json(&obj([])), None);
+    }
+
+    #[test]
+    fn words_become_sentences() {
+        let w = |text: &str, start: f64, joined: bool| parrot_tiny::Word { text: text.into(), start, end: start + 0.5, joined };
+        let s = sentences(&[w("왕", 1.0, false), w("과", 1.5, true), w("왕비.", 2.0, false), w("그리고", 4.0, false)]);
+        assert_eq!(s, [Heard { start: 1.0, end: 2.5, text: "왕과 왕비.".into() }, Heard { start: 4.0, end: 4.5, text: "그리고".into() }]);
     }
 
     #[test]

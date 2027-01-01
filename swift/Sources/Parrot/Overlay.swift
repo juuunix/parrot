@@ -290,6 +290,8 @@ final class SettingRow: Box {
     required init?(coder: NSCoder) { fatalError() }
 
     func redraw() {
+        // Don't take away the list the user is choosing from
+        if (right as? PickBox)?.isOpen == true { return }
         removeAll()
         let d = draw()
         name.text = TextStyle.setting.string(d.name, color: Color.text)

@@ -3,7 +3,7 @@ use super::shelf::done;
 use super::{Hub, Inside};
 use crate::child::Stop;
 use crate::fail::{fail, Fail, Why};
-use crate::jobs::{From, Job, State};
+use crate::jobs::{Engine, From, Job, State};
 use crate::text::{self, Para};
 use crate::youtube::Video;
 use parrot_core::json::{obj, Json};
@@ -24,7 +24,7 @@ impl Hub {
             if let Some(job) = s.job(&id).filter(|j| j.video.is_known()) { return Ok(obj([("state", "queued".into()), ("lost", s.lost.into()), ("video", s.view(job))])); }
         }
         // Report missing setup first; the download tool may not be there yet either
-        if !self.has_model() { return fail(Why::NoModel, ""); }
+        if !self.lock().has_model() { return fail(Why::NoModel, ""); }
         let video = self.info(&id, &request, stop)?;
         let about = obj([("videoId", id.as_str().into()), ("title", video.title.as_str().into()), ("channel", video.channel.as_str().into()), ("seconds", video.seconds.into())]);
         let mut s = self.lock();
@@ -50,7 +50,7 @@ impl Hub {
         self.add(id, From::App, None, stop)
     }
 
-    pub(super) fn add(&self, id: &str, from: From, language: Option<&str>, stop: &Stop) -> Result<Json, Fail> { self.enqueue(id, from, language, false, stop) }
+    pub(super) fn add(&self, id: &str, from: From, language: Option<&str>, stop: &Stop) -> Result<Json, Fail> { self.enqueue(id, from, language, None, false, stop) }
 
     /// The text transcribed so far
     pub(super) fn read_parts(&self, id: &str) -> Result<Json, Fail> {
@@ -62,7 +62,7 @@ impl Hub {
     }
 
     /// Transcribes an existing transcript again. The old one stays until the new one is done.
-    pub(super) fn redo(&self, id: &str, from: From, language: Option<&str>, stop: &Stop) -> Result<Json, Fail> {
+    pub(super) fn redo(&self, id: &str, from: From, language: Option<&str>, model: Option<Engine>, stop: &Stop) -> Result<Json, Fail> {
         if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "unknown language"); }
         let mut s = self.shelf()?;
         let Some(entry) = s.library.find(id) else { return fail(Why::NotFound, "not in the library") };
@@ -73,26 +73,30 @@ impl Hub {
             s.checked.insert(id.to_string(), video);
         }
         if let Some(at) = s.place_of(id) {
-            let other = s.jobs[at].language.as_deref() != language;
+            let (other, engine) = (s.jobs[at].language.as_deref() != language, model.is_some() && s.jobs[at].model != model);
             if s.jobs[at].state == State::Failed {
-                // Chunks left by the failed run are useless in another language
-                if other { self.jobs.forget_parts(id)?; s.jobs[at].language = language.map(str::to_string); }
+                // Chunks left by the failed run are useless in another language or model
+                if other || engine { self.jobs.forget_parts(id)?; s.jobs[at].language = language.map(str::to_string); s.jobs[at].model = model; }
                 s.jobs[at].redo = true;
-            } else if other && language.is_some() {
-                // Picking another language during a redo starts over in that language
+            } else if other && language.is_some() || engine {
+                // Picking another language or model during a redo starts over with it
                 // Drop the chunks first, so that quitting right here can't continue the old language's text
                 self.jobs.forget_parts(id)?;
-                s.jobs[at].language = language.map(str::to_string);
+                if language.is_some() { s.jobs[at].language = language.map(str::to_string); }
+                if engine { s.jobs[at].model = model; }
                 self.jobs.save(&s.jobs[at])?;
                 if let Some(n) = s.doing_mut(id) { n.again = true; n.stop.stop(); }
             }
         }
         drop(s);
-        self.enqueue(id, from, language, true, stop)
+        let job = self.enqueue(id, from, language, model, true, stop)?;
+        // The user saw that this model still has to be downloaded and went on
+        if from == From::App && model.is_some() { return Ok(obj([("state", "queued".into()), ("video", self.allow(id, from)?)])); }
+        Ok(job)
     }
 
-    pub(super) fn enqueue(&self, id: &str, from: From, language: Option<&str>, redo: bool, stop: &Stop) -> Result<Json, Fail> {
-        if !self.has_model() { return fail(Why::NoModel, ""); }
+    pub(super) fn enqueue(&self, id: &str, from: From, language: Option<&str>, model: Option<Engine>, redo: bool, stop: &Stop) -> Result<Json, Fail> {
+        if !self.lock().has_model() { return fail(Why::NoModel, ""); }
         if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "unknown language"); }
         let known = {
             let (s, found) = self.script_of(id);
@@ -125,6 +129,8 @@ impl Hub {
                 order: last,
                 from,
                 language: language.map(str::to_string),
+                model,
+                runs: Vec::new(),
                 redo,
                 error: None,
                 failed_at: None,
@@ -185,9 +191,10 @@ impl Hub {
         if let Some(n) = s.doing(id) { n.stop.stop(); }
         self.jobs.remove(id)?;
         let job = s.jobs.remove(at);
+        s.drop_unused_wants();
         self.log.write(Level::Info, "job.stopped", &job.request, obj([("videoId", id.into()), ("was", job.state.name().into())]));
         let Json::Obj(mut view) = s.view(&job) else { return Ok(Json::Null) };
-        view.retain(|(k, _)| k != "state" && k != "failure");
+        view.retain(|(k, _)| k != "state" && k != "failure" && k != "need");
         view.push(("state".into(), "stopped".into()));
         view.push(("failure".into(), Why::Dropped.to_json()));
         s.tell("job.changed", Json::Obj(view));
@@ -200,12 +207,12 @@ impl Hub {
 pub(super) fn next_order(jobs: &[Job]) -> f64 { jobs.iter().map(|j| j.order).fold(0.0, f64::max) + 1.0 }
 
 /// The place right after the current video. The front if there is none or it isn't in `line`
-fn after_now(s: &Inside, line: &[Job]) -> usize {
+pub(super) fn after_now(s: &Inside, line: &[Job]) -> usize {
     line.iter().position(|j| s.doing(&j.video.id).is_some()).map_or(0, |at| at + 1)
 }
 
 /// The order number for inserting at `at` in `line`. `None` if `line` is empty
-fn order_at(line: &[Job], at: usize) -> Option<f64> {
+pub(super) fn order_at(line: &[Job], at: usize) -> Option<f64> {
     match (at.checked_sub(1).map(|i| line[i].order), line.get(at).map(|j| j.order)) {
         (Some(left), Some(right)) => Some((left + right) / 2.0),
         (Some(left), None) => Some(left + 1.0),

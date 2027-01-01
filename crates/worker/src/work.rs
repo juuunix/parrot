@@ -1,12 +1,13 @@
 //! Transcribes one video from start to finish. If stopped and called again, continues from where it left off.
 use crate::child::Stop;
 use crate::fail::{fail, Fail, Why};
-use crate::jobs::{Job, Jobs, Part, State};
-use crate::listen::{self, News};
+use crate::jobs::{Engine, Job, Jobs, Part, State};
+use crate::listen::{self, News, Order};
+use crate::spoken::{main_language, Run};
 use crate::text::Para;
 use crate::tool::{patience, Tool};
 use crate::youtube::convert;
-use crate::{script, text};
+use crate::{script, setup, text};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -30,6 +31,10 @@ pub struct Work<'a> {
     pub old: &'a dyn Fn(&str, &Path) -> Option<PathBuf>,
     /// Whether this is a redo. Asked at save time because the request can change midway
     pub redo: &'a dyn Fn() -> bool,
+    /// Called once it is known which language is spoken where
+    pub planned: &'a dyn Fn(&[Run]),
+    /// Whether the models for those languages are there
+    pub ready: &'a dyn Fn() -> bool,
     /// Called when it ends without replacing the existing transcript
     pub kept: &'a dyn Fn(),
     /// Called when a wait after a YouTube refusal begins (`true`) and ends (`false`)
@@ -38,10 +43,10 @@ pub struct Work<'a> {
     pub saving: &'a Mutex<()>,
 }
 
-/// The detected language and the chunks so far
-struct Heard { language: String, parts: Vec<Part> }
+/// How much of the loading progress is the download. The rest is finding the languages, which the user sees as part of loading
+const DOWNLOAD: f64 = 0.4;
 
-/// How far it is: a ratio (0 to 1) while downloading, seconds into the video while transcribing
+/// How far it is: a ratio (0 to 1) while loading, seconds into the video while transcribing
 pub type Progress<'a> = dyn FnMut(State, f64) + 'a;
 
 impl Work<'_> {
@@ -49,13 +54,17 @@ impl Work<'_> {
 
     pub fn run(&self, job: &Job, progress: &mut Progress) -> Result<PathBuf, Fail> {
         if self.files.free_space(self.files.data())? < NEED_SPACE { return fail(Why::NoSpace, "less than 2 GB free"); }
-        let wav = self.sound(job, progress)?;
-        let heard = self.listen(job, &wav, progress)?;
-        let segments: Vec<_> = heard.parts.into_iter().flat_map(|p| p.segments).collect();
+        let share = if job.language.is_some() || !job.runs.is_empty() { 1.0 } else { DOWNLOAD };
+        let wav = self.sound(job, &mut |state, p| progress(state, p * share))?;
+        let runs = self.runs(job, &wav, progress)?;
+        // The user has to agree to the download first. Meanwhile the next video goes on
+        if !(self.ready)() { return Err(Fail::Stopped); }
+        let parts = self.listen(job, &wav, &runs, progress)?;
+        let segments: Vec<_> = parts.into_iter().flat_map(|p| p.segments).collect();
         if segments.iter().all(|s| s.text.is_empty()) { return fail(Why::Empty, "no text came out"); }
         let paras = text::paragraphs(&segments, job.video.seconds);
         self.stop.check()?;
-        self.save(job, &heard.language, &paras)
+        self.save(job, main_language(&runs).unwrap_or_default(), &paras)
     }
 
     /// Saves to the library and returns the path. If the existing transcript is kept, that one's path
@@ -122,49 +131,65 @@ impl Work<'_> {
         })
     }
 
-    fn listen(&self, job: &Job, wav: &Path, progress: &mut Progress) -> Result<Heard, Fail> {
-        let mut heard = Heard { language: String::new(), parts: self.jobs.parts(&job.video.id)? };
+    /// This run can go on even if the probabilities can't be saved
+    fn keep_probs(&self, job: &Job, wav: &Path, probs: &[f32]) {
+        let path = listen::probs_path(wav, &self.files.data().join(VAD.0));
+        if let Err(e) = self.files.write(&path, &listen::probs_bytes(probs)) { self.log.write(Level::Warn, "probs.unsaved", &job.request, obj([("detail", e.to_string().into())])); }
+    }
+
+    /// Which language is spoken where: what was found before, what the user chose, or what we hear
+    fn runs(&self, job: &Job, wav: &Path, progress: &mut Progress) -> Result<Vec<Run>, Fail> {
+        if let Some(language) = &job.language { return Ok(vec![Run { start: 0.0, end: f64::MAX, language: language.clone() }]); }
+        if !job.runs.is_empty() { return Ok(job.runs.clone()); }
+        setup::get_lid(self.files, &mut |_| self.stop.check().is_ok())?;
+        let mut found = Vec::new();
+        listen::find_runs(self.files, wav, self.stop, &mut |news| {
+            match news { News::Probs(p) => self.keep_probs(job, wav, &p), News::Checked(p) => progress(State::Downloading, DOWNLOAD + (1.0 - DOWNLOAD) * p), News::Runs(r) => found = r, _ => {} }
+            Ok(true)
+        })?;
+        if found.is_empty() { return fail(Why::Empty, "no language we know"); }
+        let list = found.iter().map(|r| format!("{} {:.1}", r.language, r.start)).collect::<Vec<_>>().join(", ");
+        self.note(job, "language.detected", obj([("runs", list.into())]));
+        (self.planned)(&found);
+        Ok(found)
+    }
+
+    fn listen(&self, job: &Job, wav: &Path, runs: &[Run], progress: &mut Progress) -> Result<Vec<Part>, Fail> {
+        let mut parts = self.jobs.parts(&job.video.id)?;
         let mut crashed_at = None;
         loop {
-            progress(State::Transcribing, heard.parts.last().map_or(0.0, |p| p.end));
+            progress(State::Transcribing, parts.last().map_or(0.0, |p| p.end));
             let begin = Instant::now();
-            let kept = heard.parts.len();
-            let done = listen::run(self.files, wav, kept, job.language.as_deref(), self.stop, &mut |news| match news {
-                News::Probs(p) => {
-                    let path = listen::probs_path(wav, &self.files.data().join(VAD.0));
-                    // This run can go on even if it can't be saved
-                    if let Err(e) = self.files.write(&path, &listen::probs_bytes(&p)) { self.log.write(Level::Warn, "probs.unsaved", &job.request, obj([("detail", e.to_string().into())])); }
-                    Ok(true)
-                }
+            let kept = parts.len();
+            let before = parts.clone();
+            let order = Order { engine: job.model.unwrap_or(Engine::Whisper), runs, parts: &before };
+            let done = listen::run(self.files, wav, &order, self.stop, &mut |news| match news {
+                News::Probs(p) => { self.keep_probs(job, wav, &p); Ok(true) }
                 News::Speech { seconds, spans } => {
                     self.note(job, "speech.detected", obj([("seconds", seconds.into()), ("parts", spans.len().into()), ("kept", kept.into())]));
                     // Don't append to chunks that an earlier version split differently
-                    let fits = heard.parts.len() <= spans.len() && heard.parts.iter().zip(&spans).all(|(p, s)| (p.start, p.end) == *s);
-                    if !fits { self.jobs.forget_parts(&job.video.id)?; heard.parts.clear(); }
+                    let fits = parts.len() <= spans.len() && parts.iter().zip(&spans).all(|(p, s)| (p.start, p.end) == *s);
+                    if !fits { self.jobs.forget_parts(&job.video.id)?; parts.clear(); }
                     Ok(fits)
                 }
-                News::Language(l) => {
-                    self.note(job, "language.detected", obj([("language", l.as_str().into())]));
-                    heard.language = l;
-                    Ok(true)
-                }
+                News::Checked(_) | News::Runs(_) => fail(Why::Crashed, "languages out of order"),
                 News::Part(index, part) => {
-                    if index != heard.parts.len() { return fail(Why::Crashed, "chunks out of order"); }
+                    if index != parts.len() { return fail(Why::Crashed, "chunks out of order"); }
                     self.jobs.add_part(&job.video.id, index, &part)?;
                     let chars: usize = part.segments.iter().map(|s| s.text.chars().count()).sum();
                     self.note(job, "part.finished", obj([("index", index.into()), ("start", part.start.into()), ("end", part.end.into()), ("chars", chars.into()), ("elapsedMs", (begin.elapsed().as_millis() as u64).into())]));
                     progress(State::Transcribing, part.end);
-                    heard.parts.push(part);
+                    parts.push(part);
                     Ok(true)
                 }
             });
             match done {
-                Ok(true) => return Ok(heard),
+                Ok(true) => return Ok(parts),
                 Ok(false) => {}
                 // After a crash, redo from that chunk. Give up when the same chunk crashes twice
                 Err(Fail::Because(Why::Crashed, detail)) => {
-                    self.log.write(Level::Warn, "transcribe.crashed", &job.request, obj([("part", heard.parts.len().into()), ("detail", detail.as_str().into())]));
-                    if crashed_at.replace(heard.parts.len()) == Some(heard.parts.len()) { return fail(Why::Crashed, detail); }
+                    self.log.write(Level::Warn, "transcribe.crashed", &job.request, obj([("part", parts.len().into()), ("detail", detail.as_str().into())]));
+                    if crashed_at.replace(parts.len()) == Some(parts.len()) { return fail(Why::Crashed, detail); }
                 }
                 Err(e) => return Err(e),
             }

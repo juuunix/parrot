@@ -29,25 +29,60 @@ struct Script { var info: ScriptInfo, paragraphs: [Para] }
 struct Job {
     var videoId: String, title: String, channel: String, duration: Double, state: String, order: Double, language: String?, redo: Bool
     var progress: Double, failure: Failure?, retrying: Bool
+    /// The model it is or will be transcribed with, once that is set
+    var model: String?, need: Need?
 
     init(_ o: Obj) {
         videoId = o.str("videoId") ?? ""; title = o.str("title") ?? ""; channel = o.str("channel") ?? ""; duration = o.num("duration") ?? 0
         state = o.str("state") ?? ""; order = o.num("order") ?? 0; language = o.str("language"); redo = o.flag("redo")
         progress = o.num("progress") ?? 0; failure = o.obj("failure").map(Failure.init); retrying = o.flag("retrying")
+        model = o.str("model"); need = state == "model" ? Need(o.obj("need") ?? [:]) : nil
     }
 
     var percent: Double { state == "downloading" ? progress * 100 : state == "transcribing" ? min(100, progress / max(duration, 0.001) * 100) : 0 }
     var showsBar: Bool { state == "downloading" || state == "transcribing" }
     /// Once the video is loaded, wait on the reading screen even before any text comes out.
     var reading: Bool { state == "transcribing" }
+    /// It can't go on until the user agrees to a download.
+    var asks: Bool { need.map { $0.state != "downloading" } ?? false }
+}
+
+/// A model that has to be downloaded for a video. Same shape as need_view in crates/worker/src/hub/model.rs.
+struct Need {
+    /// "none", "downloading" or "stopped"
+    var state: String, model: String, languages: [String], size: Double, got: Double, failure: Failure?
+    /// TinyASR has no model for this language, so Whisper is offered
+    var swap: Bool
+    init(_ o: Obj) {
+        state = o.str("state") ?? "none"; model = o.str("model") ?? ""; swap = o.flag("swap"); size = o.num("size") ?? 0; got = o.num("got") ?? 0
+        failure = o.obj("failure").map(Failure.init); languages = (o["languages"] as? [String]) ?? []
+    }
+    private var names: String { languages.isEmpty || swap ? model : languages.map(Words.language).joined(separator: ", ") }
+    /// What to say about it below the title.
+    var text: String {
+        if state == "downloading" { return L("Downloading the {0} model · {1}", names, Words.bytes(got, slash: size)) }
+        if let failure { return failure.shown.title }
+        if swap { return L("TinyASR doesn’t support {0}. Whisper can transcribe this video.", languages.map(Words.language).joined(separator: ", ")) }
+        return languages.count > 1 ? L("This video needs the {0} models.", names) : L("This video needs the {0} model.", names)
+    }
+    /// What the button that agrees to it says.
+    var agree: String {
+        if swap { return size > 0 ? L("Transcribe with Whisper · {0}", Words.bytes(size)) : L("Transcribe with Whisper") }
+        if state == "stopped" { return L("Retry") }
+        return L("Download · {0}", Words.bytes(size))
+    }
 }
 
 struct Setup {
-    var ready: Bool, state: String, size: Double, got: Double, failure: Failure?, models: [(name: String, size: Double)], library: String
+    /// `use` is the model in use, and `target` the one being downloaded
+    var ready: Bool, state: String, size: Double, got: Double, failure: Failure?, library: String, use: String, target: String, language: String
+    struct Model { let name: String, size: Double, ready: Bool, begun: Bool }
+    var models: [Model]
     init(_ o: Obj) {
         ready = o.flag("ready"); state = o.str("state") ?? ""; size = o.num("size") ?? 1; got = o.num("got") ?? 0
         failure = o.obj("failure").map(Failure.init); library = o.str("library") ?? ""
-        models = o.list("models").map { ($0.str("name") ?? "", $0.num("size") ?? 0) }
+        use = o.str("use") ?? ""; target = o.str("target") ?? ""; language = o.str("language") ?? "en"
+        models = o.list("models").map { Model(name: $0.str("name") ?? "", size: $0.num("size") ?? 0, ready: $0.flag("ready"), begun: $0.flag("begun")) }
     }
 }
 
@@ -81,6 +116,8 @@ final class OpenJob {
     let key: String
     var flow: Bubbles?
     var fresh: Bool
+    /// Its model has just arrived, and it goes right after the current video
+    var next = false
     init(key: String, flow: Bubbles? = nil, fresh: Bool = false) { self.key = key; self.flow = flow; self.fresh = fresh }
 }
 

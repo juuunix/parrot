@@ -32,7 +32,7 @@ extension App {
     func drawTop() {
         var notes: [NoteView] = []
         // Even away from the setup screen, show the reason and a button when the model is not being downloaded
-        if tries == 0, open != nil, let v = setup, ["none", "stopped"].contains(v.state) {
+        if tries == 0, open != nil, let v = setup, !v.ready, v.state != "downloading" {
             let (why, button) = modelStop()
             let text = why.map { NoteView.text($0, bad: true, bold: L("Speech recognition model")) } ?? NoteView.text(L("You need the speech recognition model to transcribe videos."))
             notes.append(NoteView(text, bad: why != nil, button: button))
@@ -49,6 +49,7 @@ extension App {
     func noteFor(_ o: OpenScript) -> NoteView? {
         if let again = job(o.key), again.redo, again.state != "failed" {
             let waits = again.state == "waiting" && aheadOf(again) > 0
+            if let need = again.need { return NoteView(NoteView.text(need.text, bad: need.failure != nil), bad: need.failure != nil, button: again.asks ? Button(need.agree, kind: .primary) { self.agree(again.videoId) } : Button(L("Cancel")) { self.disagree(again.videoId) }) }
             return NoteView(NoteView.text(waits ? L("Waiting to transcribe again.") : L("Transcribing again. The new transcript will replace this one when it’s done.")))
         }
         return nil

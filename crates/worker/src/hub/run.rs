@@ -3,8 +3,9 @@ use super::shelf::{newest_in, with_place};
 use super::{Hub, Inside, Now, StayAwake};
 use crate::child::Stop;
 use crate::fail::{Fail, Why};
-use crate::jobs::{From, Job, State};
+use crate::jobs::{Engine, From, Job, State};
 use crate::library::Entry;
+use crate::spoken::Run;
 use crate::work::Work;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -20,8 +21,16 @@ impl Hub {
         loop {
             if s.closing { return None; }
             let app = s.people.values().any(|p| p.app);
-            let ready = self.has_model();
-            if let Some(at) = s.jobs.iter().position(|j| ready && j.state == State::Waiting && (app || j.from == From::Ai)) {
+            // Skip videos that need a model. Each one that holds the line ends the search
+            let ready = s.jobs.iter().position(|j| j.state == State::Waiting && (app || j.from == From::Ai) && s.need(j).is_none_or(|n| s.holds_the_line(j, &n)))
+                .filter(|&at| s.has_model() && s.need(&s.jobs[at]).is_none());
+            if let Some(at) = ready {
+                if s.jobs[at].model.is_none() {
+                    // From here on this video keeps its model. Chunks without one are from before there was a choice
+                    let old = self.jobs.parts(&s.jobs[at].video.id).is_ok_and(|p| !p.is_empty());
+                    s.jobs[at].model = Some(if old { Engine::Whisper } else { s.engine() });
+                    if let Err(e) = self.jobs.save(&s.jobs[at]) { self.note_unsaved(&s.jobs[at], &e); }
+                }
                 let job = self.to_front(&mut s, at);
                 let stop = Arc::new(Stop::default());
                 s.now = Some(Now {
@@ -64,6 +73,8 @@ impl Hub {
                 stop: &stop,
                 old: &|id, folder| newest_in(&self.library_or_last(), folder, id),
                 redo: &|| self.wants_redo(&job),
+                planned: &|runs| self.planned(&id, runs),
+                ready: &|| { let s = self.lock(); s.job(&id).is_none_or(|j| s.need(j).is_none()) },
                 kept: &|| self.kept(&id),
                 retrying: &|on| self.retrying(&id, on),
                 saving: &self.saving,
@@ -75,6 +86,16 @@ impl Hub {
 
     /// Whether this is a redo. It may have been asked for after the start, so look at the queue as it is now
     pub(super) fn wants_redo(&self, job: &Job) -> bool { self.lock().job(&job.video.id).map_or(job.redo, |j| j.redo) }
+
+    /// Keep the languages found, so it doesn't have to be done again after a stop
+    fn planned(&self, id: &str, runs: &[Run]) {
+        let mut s = self.lock();
+        // The language may just have been changed by the user
+        if s.now.as_ref().is_some_and(|n| n.stop.is_stopped()) { return; }
+        let Some(job) = s.jobs.iter_mut().find(|j| j.video.id == id) else { return };
+        job.runs = runs.to_vec();
+        if let Err(e) = self.jobs.save(job) { self.note_unsaved(job, &e); }
+    }
 
     pub(super) fn kept(&self, id: &str) { if let Some(n) = self.lock().doing_mut(id) { n.kept = true; } }
 
@@ -129,7 +150,8 @@ impl Hub {
         }
         match done {
             Ok(path) => self.finished(&mut s, at, &path),
-            Err(Fail::Stopped) => { s.jobs[at].state = State::Waiting; let _ = self.jobs.save(&s.jobs[at]); }
+            // Also when it turned out to need a model
+            Err(Fail::Stopped) => { s.jobs[at].state = State::Waiting; let _ = self.jobs.save(&s.jobs[at]); for j in &s.jobs { s.tell_job(j); } }
             Err(Fail::Because(why, detail)) => self.failed(&mut s, at, why, detail),
         }
     }

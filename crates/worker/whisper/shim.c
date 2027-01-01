@@ -32,10 +32,3 @@ int yt_transcribe(struct whisper_context *ctx, const float *samples, int n, cons
     return whisper_full(ctx, params(language), samples, n);
 }
 
-// Code of the spoken language, or NULL if it could not be detected
-const char *yt_language(struct whisper_context *ctx, const float *samples, int n) {
-    struct whisper_full_params p = params("auto");
-    p.detect_language = true;
-    if (whisper_full(ctx, p, samples, n) != 0) return NULL;
-    return whisper_lang_str(whisper_full_lang_id(ctx));
-}

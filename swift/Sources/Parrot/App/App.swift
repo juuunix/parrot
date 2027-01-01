@@ -56,8 +56,14 @@ final class App {
     var pickFolder: () -> Void = {}
     var openReleases: () -> Void = {}
     var quit: () -> Void = {}
+    /// Draws everything again in another language.
+    var relabel: () -> Void = {}
+    /// The model chosen on the first screen.
+    var firstPick: String?
+    weak var modelBar: Bar?
+    weak var modelGot: Label?
 
-    static let loading = L("Loading video · {0}%", "0")
+    static var loading: String { L("Loading video · {0}%", "0") }
 
     init(root: RootView) {
         self.root = root

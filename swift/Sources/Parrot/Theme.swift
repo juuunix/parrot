@@ -250,7 +250,15 @@ enum Words {
 
     static func url(_ id: String, at: Double? = nil) -> String { "https://www.youtube.com/watch?v=\(id)" + (at.map { "&t=\(Int($0.rounded(.down)))s" } ?? "") }
 
-    static func giga(_ n: Double) -> String { L("{0} GB", String(format: "%.1f", n / 1e9)) }
+    /// "34 MB" or "1.1 GB". For a part, `of` is the whole, and both are in the same unit.
+    static func bytes(_ n: Double, of whole: Double? = nil) -> String {
+        if (whole ?? n) >= 1e9 { return L("{0} GB", String(format: "%.1f", n / 1e9)) }
+        return L("{0} MB", "\(Int((n / 1e6).rounded(whole == nil ? .up : .down)))")
+    }
+    static func bytes(_ part: Double, slash whole: Double) -> String { "\(bytes(part >= whole ? whole : part, of: part >= whole ? nil : whole)) / \(bytes(whole))" }
+
+    /// "English" for "en", in the language of the UI.
+    static func language(_ code: String) -> String { Locale(identifier: inKorean ? "ko" : "en").localizedString(forLanguageCode: code) ?? code }
 
     /// Picks the Korean subject particle by whether the word ends in a consonant. If it does not end in Korean, both forms are shown.
     static func josa(_ word: String) -> String {

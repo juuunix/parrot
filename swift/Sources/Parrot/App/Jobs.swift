@@ -4,12 +4,12 @@ import AppKit
 /// The parts of the job screen drawn right now.
 @MainActor
 final class JobParts {
-    let id: String, reading: Bool
+    let id: String, reading: Bool, asks: Bool
     var flow: Bubbles?
     let cancel: Pressable
     let view: any Body
     var asked = 0, latest: [Para] = [], writing = false, live = false
-    init(id: String, reading: Bool, flow: Bubbles?, cancel: Pressable, view: any Body) { self.id = id; self.reading = reading; self.flow = flow; self.cancel = cancel; self.view = view }
+    init(id: String, reading: Bool, asks: Bool = false, flow: Bubbles?, cancel: Pressable, view: any Body) { self.asks = asks; self.id = id; self.reading = reading; self.flow = flow; self.cancel = cancel; self.view = view }
 }
 
 extension App {
@@ -23,6 +23,8 @@ extension App {
     }
 
     private func jobMeta(_ j: Job) -> String {
+        if let need = j.need { return need.text }
+        if j.state == "waiting", aheadOf(j) == 1, case .job(let o)? = open, o.key == j.videoId, o.next { return L("Up next, right after the current video.") }
         if j.state == "waiting" { let ahead = aheadOf(j); return ahead > 0 ? L("Waiting · {0} ahead", "\(ahead)") : App.loading }
         return j.retrying ? L("Having trouble reaching YouTube. Trying again.") : stateText(j)
     }
@@ -49,7 +51,7 @@ extension App {
         if f.reason == "unknown" {
             body.buttons.append(Button(L("Show log file"), size: .center) { if let p = Shell.call("newest-log").str("path") { self.reveal(p) } })
         }
-        body.buttons.append(Button(L("Remove from list"), kind: useless ? .primary : .plain, size: .center) { self.dropJob(j.videoId) })
+        body.buttons.append(Button(L("Remove"), kind: useless ? .primary : .plain, size: .center) { self.dropJob(j.videoId) })
         if !useless {
             var again: Button!
             again = Button(L("Try again"), kind: .primary, size: .center) { self.retryJob(again, j.videoId) }
@@ -75,15 +77,17 @@ extension App {
     private func loadingParts(_ j: Job, _ o: OpenJob) -> JobParts {
         let flow = o.flow ?? Bubbles()
         o.flow = flow
-        let cancel = Button(L("Cancel"), size: .center) { self.dropJob(j.videoId) }
+        // While a model downloads, this stops only that
+        let cancel = Button(L("Cancel"), size: .center) { if let now = self.job(j.videoId)?.need, now.state == "downloading" { self.disagree(j.videoId) } else { self.dropJob(j.videoId) } }
         let body = CenterBody()
         body.top = flow
         body.setTitle(j.title, fresh: o.fresh)
         body.setText("", tabular: true)
-        body.bar = Bar()
-        body.buttons = [cancel, youtubeButton(j.videoId)]
+        if let need = j.need, j.asks { body.buttons = [cancel, Button(need.agree, kind: .primary, size: .center) { self.agree(j.videoId) }] }
+        else { body.bar = Bar(); body.buttons = [cancel, youtubeButton(j.videoId)] }
         body.build(scope: j.videoId)
-        return JobParts(id: j.videoId, reading: false, flow: flow, cancel: cancel, view: body)
+        if j.need != nil { o.next = true }
+        return JobParts(id: j.videoId, reading: false, asks: j.asks, flow: flow, cancel: cancel, view: body)
     }
 
     private func retryJob(_ button: Button, _ id: String) {
@@ -103,26 +107,58 @@ extension App {
             read.setMeta(Words.dots(j.channel, jobMeta(j)))
             read.bar?.value = j.percent / 100
         } else if let center = parts.view as? CenterBody {
-            center.setText(jobMeta(j), tabular: true)
-            center.bar?.value = j.percent / 100
+            center.setText(jobMeta(j), color: j.need?.failure != nil ? Color.error : Color.muted, tabular: true)
+            center.bar?.value = j.need.map { $0.got / max($0.size, 1) } ?? j.percent / 100
         }
         // With other videos ahead nothing is happening yet, so show only the thumbnail
-        let rests = j.state == "waiting" && aheadOf(j) > 0
+        let rests = j.asks || j.state == "waiting" && aheadOf(j) > 0
+        if let need = j.need, !rests { parts.flow?.show(j.videoId, goal: need.got / max(need.size, 1)); return }
         parts.flow?.show(j.videoId, goal: rests ? 1 : j.state == "downloading" ? j.progress : 0, rest: rests ? 1 : 0)
     }
 
     /// Updates the progress and appends new text.
     func drawJob() {
         guard case .job(let o)? = open, let j = job(o.key), j.state != "failed", let parts = jobParts, parts.id == j.videoId else { drawMain(); return }
-        if j.reading != parts.reading {
-            let focused = root.window?.firstResponder === parts.cancel, move = moving(parts)
+        if j.reading != parts.reading || j.asks != parts.asks {
+            let focused = root.window?.firstResponder === parts.cancel, move = j.reading != parts.reading ? moving(parts) : settling(parts)
             drawMain()
-            if let now = jobParts, now.reading { now.live = true; move(now) }
+            if let now = jobParts { if now.reading { now.live = true }; move(now) }
             if focused, let c = jobParts?.cancel { root.window?.makeFirstResponder(c) }
             return
         }
         drawWaiting()
         if parts.reading { loadText(j) }
+    }
+
+    /// The user agreed to what the video needs. The worker downloads it and goes on with the video.
+    func agree(_ id: String) { change(id, "job.model") }
+    /// Stops that download. The video stays and asks again.
+    func disagree(_ id: String) { change(id, "job.model.cancel") }
+    private func change(_ id: String, _ method: String) {
+        Task {
+            do { putJob(Job(try await ask(method, ["videoId": id], with: "state"))); drawNote() } catch { toast(Failure(error).shown.title); await loadJobs() }
+        }
+    }
+
+    /// The bar takes the place of the download button, or the other way round. What stays moves to its new place. Used like `moving`.
+    func settling(_ old: JobParts) -> (JobParts) -> Void {
+        guard let center = old.view as? CenterBody else { return { _ in } }
+        func place(_ v: NSView) -> NSRect { v.convert(v.bounds, to: nil) }
+        let was = [old.flow.map(place), place(center.title), place(center.text), place(old.cancel)]
+        return { [self] now in
+            guard !Motion.still, let center = now.view as? CenterBody else { return }
+            main.layoutSubtreeIfNeeded()
+            for (v, from) in zip([now.flow, center.title, center.text, now.cancel] as [NSView?], was) {
+                guard let v, let from else { continue }
+                let to = place(v)
+                v.wantsLayer = true
+                let t = CABasicAnimation(keyPath: "transform")
+                t.fromValue = CATransform3DMakeTranslation(from.minX - to.minX, to.maxY - from.maxY, 0); t.toValue = CATransform3DIdentity
+                t.duration = 0.65; t.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 0.1, 1)
+                v.layer?.add(t, forKey: "move")
+            }
+            for v in [center.bar].compactMap({ $0 }) + center.buttons where v !== now.cancel { v.appear() }
+        }
     }
 
     /// The centered title, bar and button move to their places on the reading screen, and the thumbnail goes away. Call this before the change, and call the returned closure after it.

@@ -21,10 +21,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "parrot-tiny"
+version = "0.1.0"
+
+[[package]]
 name = "parrot-worker"
 version = "0.1.0"
 dependencies = [
  "parrot-core",
+ "parrot-tiny",
 ]
 
 [[package]]

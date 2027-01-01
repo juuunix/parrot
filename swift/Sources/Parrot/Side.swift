@@ -136,6 +136,8 @@ final class ListView: NSScrollView {
     var onRedraw: (() -> Void)?
     /// The list is not redrawn during a drag.
     private(set) var dragging = false
+    /// The user has just dropped a video, which is already where it belongs.
+    private var quietUntil: CFTimeInterval = 0
 
     init() {
         super.init(frame: .zero)
@@ -158,6 +160,7 @@ final class ListView: NSScrollView {
         let at = contentView.bounds.origin
         // Keep the rows that did not change. If all were recreated, the row being pressed would vanish and the click would be lost.
         var kept: [String: [NSView]] = [:]
+        let old = before(new)
         for (i, v) in live { kept[rows[i].look, default: []].append(v) }
         rows = new
         live = [:]
@@ -173,12 +176,34 @@ final class ListView: NSScrollView {
         contentView.scroll(to: NSPoint(x: 0, y: min(at.y, max(0, doc.frame.height - contentView.bounds.height))))
         reflectScrolledClipView(contentView)
         fill()
+        glide(from: old)
         if let focused, let i = rows.firstIndex(where: { $0.id == focused }), let v = view(at: i), window?.firstResponder !== v { window?.makeFirstResponder(v) }
+    }
+
+    /// Where each video is now, if videos are about to trade places or move to the library. Otherwise empty, and nothing slides.
+    private func before(_ new: [Row]) -> [String: CGFloat] {
+        func jobs(_ r: [Row]) -> [String] { r.compactMap { if case .job(let j, _, _) = $0 { return j.videoId }; return nil } }
+        let (was, now) = (jobs(rows), jobs(new)), library = Set(new.compactMap { if case .library(let s, _) = $0 { return s.key }; return nil })
+        let traded = was.filter(now.contains) != now.filter(was.contains), finished = was.contains { !now.contains($0) && library.contains($0) }
+        guard traded || finished, !Motion.still, CACurrentMediaTime() > quietUntil else { return [:] }
+        var out: [String: CGFloat] = [:]
+        for i in live.keys { out[String(rows[i].id.dropFirst(rows[i].id.hasPrefix("s:") ? 0 : 2))] = frames[i].minY }
+        return out
+    }
+    private func glide(from old: [String: CGFloat]) {
+        for (i, v) in live {
+            guard let y = old[String(rows[i].id.dropFirst(rows[i].id.hasPrefix("s:") ? 0 : 2))], abs(y - frames[i].minY) > 0.5 else { continue }
+            v.wantsLayer = true
+            let a = CABasicAnimation(keyPath: "transform.translation.y")
+            a.fromValue = y - frames[i].minY; a.toValue = 0; a.duration = 0.65
+            a.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 0.1, 1)
+            v.layer?.add(a, forKey: "trade")
+        }
     }
 
     /// Updates only the row of a video whose progress changed. Returns false if there is no such row.
     func update(_ job: Job, status: String) -> Bool {
-        guard let i = rows.firstIndex(where: { $0.id == "j:" + job.videoId }), case .job(let old, let on, _) = rows[i], old.state == job.state, old.order == job.order else { return false }
+        guard let i = rows.firstIndex(where: { $0.id == "j:" + job.videoId }), case .job(let old, let on, _) = rows[i], old.state == job.state, old.asks == job.asks, old.order == job.order else { return false }
         rows[i] = .job(job, on: on, status: status)
         (live[i] as? ItemRow)?.update(job, status: status)
         return true
@@ -322,6 +347,7 @@ final class ListView: NSScrollView {
         // Released without dragging, so it is a click.
         if !moved { if !cancelled { row.fire() }; return }
         // The list was not redrawn during the drag. If the drag was canceled, draw what changed in the meantime.
+        quietUntil = CACurrentMediaTime() + 0.6
         if !cancelled, let b = before { onMove?(id, b) } else { onRedraw?() }
     }
 }
@@ -444,7 +470,7 @@ final class ItemRow: Pressable {
     }
 
     func update(_ j: Job, status: String) {
-        small.text = TextStyle.small.string(status, color: j.state == "failed" ? errorColor : Color.sideMuted, lineBreak: .byTruncatingTail)
+        small.text = (j.asks ? TextStyle(weight: 600, size: 12, line: 12 * 1.45) : TextStyle.small).string(status, color: j.state == "failed" || j.asks ? errorColor : Color.sideMuted, lineBreak: .byTruncatingTail)
         if bar.isHidden == j.showsBar { needsLayout = true }
         bar.isHidden = !j.showsBar
         bar.value = j.percent / 100

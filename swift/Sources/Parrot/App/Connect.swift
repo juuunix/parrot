@@ -44,8 +44,7 @@ extension App {
 
     private func askConnect(_ v: Connection) {
         let box = root.sheet(L("Connect to Claude Code"))
-        box.title(L("Connect to Claude Code?")); box.text(L("This creates only the folder below. Your existing settings don’t change."))
-        box.code("\(tilde(v.place))\n\n\(v.text)"); box.text(L("Turning this off moves only this folder to the Trash."))
+        box.title(L("Connect to Claude Code?")); box.text(L("This adds the Parrot skill to Claude Code on this Mac. Turning this off deletes the skill."))
         box.row([Button(L("Cancel"), size: .sheet) { box.close() },
                  Button(L("Connect"), kind: .primary, size: .sheet) { box.close(); self.putConnection(Shell.call("connect", ["mark": v.mark])) }])
     }

@@ -1,67 +1,272 @@
-//! Downloads the model when the app asks, and reports its state.
+//! Which models there are, which one is in use and what a video still needs. Downloads them, but only ones someone asked for.
+use super::line::{after_now, order_at};
 use super::{Hub, Inside, StayAwake};
-use crate::fail::{Fail, Why};
-use crate::setup;
+use crate::fail::{fail, Fail, Why};
+use crate::jobs::{Engine, From, Job, State};
+use crate::setup::{self, File};
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 use parrot_core::json::{obj, Json};
 use parrot_core::log::{request_id, Level};
-use parrot_core::model::MODEL_NAME;
+use parrot_core::model::{pack_for, LID, MODEL, PACKS, VAD};
+
+/// A download someone asked for. It stays here with the reason if it fails
+pub(super) struct Want {
+    items: Vec<File>,
+    /// The model to use from then on. `None` if it is only for a video
+    switch: Option<Engine>,
+    from: From,
+    failed: Option<Why>,
+}
+
+/// What a video can't be transcribed without
+pub(super) struct Need {
+    pub items: Vec<File>,
+    /// The languages it is missing for
+    languages: Vec<String>,
+    engine: Engine,
+    /// TinyASR has no model for one of the languages, so the user may choose Whisper instead
+    swap: bool,
+}
+
+impl Inside {
+    pub(super) fn is_ready(&self, engine: Engine) -> bool {
+        let have = |f: &File| setup::have(&self.files, f);
+        have(&VAD) && match engine { Engine::Whisper => have(&MODEL), Engine::Tiny => have(&LID) && PACKS.iter().any(|p| have(&p.file)) }
+    }
+    pub(super) fn has_model(&self) -> bool { self.is_ready(Engine::Tiny) || self.is_ready(Engine::Whisper) }
+
+    /// The model for the next video. Whoever had Whisper before there was a choice keeps it
+    pub(super) fn engine(&self) -> Engine {
+        let chosen = std::fs::read_to_string(self.files.data().join("model.json")).ok().and_then(|t| Engine::from_name(Json::parse(&t).ok()?.str("model")?));
+        chosen.into_iter().chain([Engine::Whisper, Engine::Tiny]).find(|e| self.is_ready(*e)).unwrap_or(Engine::Tiny)
+    }
+
+    fn items_of(&self, engine: Engine) -> Vec<File> {
+        match engine { Engine::Whisper => vec![VAD, LID, MODEL], Engine::Tiny => vec![VAD, LID, pack_for(self.mac).unwrap_or(&PACKS[1]).file] }
+    }
+
+    /// `None` if the video can be transcribed, as far as we know its languages
+    pub(super) fn need(&self, job: &Job) -> Option<Need> {
+        let engine = job.model.unwrap_or_else(|| self.engine());
+        let spoken: Vec<&str> = match &job.language { Some(l) => vec![l], None => job.runs.iter().map(|r| r.language.as_str()).collect() };
+        let (mut items, mut languages, mut swap) = (vec![VAD], Vec::new(), false);
+        // Someone who already had Whisper gets this small one along the way, but nothing is downloaded for an AI without asking
+        if job.language.is_none() && job.runs.is_empty() && (engine == Engine::Tiny || job.from == From::Ai) { items.push(LID); }
+        if engine == Engine::Whisper { items.push(MODEL); } else {
+            for l in spoken {
+                if languages.iter().any(|o| o == l) { continue; }
+                match pack_for(l) {
+                    Some(p) if setup::have(&self.files, &p.file) => continue,
+                    Some(p) => if !items.iter().any(|i| i.0 == p.file.0) { items.push(p.file); },
+                    None => swap = true,
+                }
+                languages.push(l.to_string());
+            }
+        }
+        if swap {
+            languages.retain(|l| pack_for(l).is_none());
+            items = vec![VAD, MODEL];
+        }
+        items.retain(|i| !setup::have(&self.files, i));
+        (swap || !items.is_empty()).then_some(Need { items, languages, engine, swap })
+    }
+
+    /// The download that gets what this video needs
+    fn want_for(&self, need: &Need) -> Option<&Want> {
+        if need.swap { return None; }
+        let gets = |w: &&Want| need.items.iter().any(|i| w.items.iter().any(|o| o.0 == i.0));
+        self.wants.iter().filter(|w| w.failed.is_none()).find(gets).or_else(|| self.wants.iter().find(gets))
+    }
+    pub(super) fn is_coming(&self, need: &Need) -> bool { self.want_for(need).is_some_and(|w| w.failed.is_none()) }
+
+    /// Whether the videos behind this one wait for its model. The user just asked for it to be done again with that model
+    pub(super) fn holds_the_line(&self, job: &Job, need: &Need) -> bool { job.redo && need.engine == Engine::Whisper && self.is_coming(need) }
+
+    pub(super) fn need_view(&self, need: &Need) -> Json {
+        let want = self.want_for(need);
+        let items = want.map_or(&need.items, |w| &w.items);
+        let state = match want { Some(w) if w.failed.is_none() => "downloading", Some(_) => "stopped", None => "none" };
+        obj([("state", state.into()), ("model", if need.swap { Engine::Whisper } else { need.engine }.name().into()), ("swap", need.swap.into()),
+            ("languages", need.languages.iter().map(|l| Json::from(l.as_str())).collect::<Vec<_>>().into()),
+            ("names", need.languages.iter().map(|l| Json::from(parrot_core::lang::name(l))).collect::<Vec<_>>().into()),
+            ("size", setup::size_of(items).into()), ("got", setup::got_of(&self.files, items).into()), ("failure", want.and_then(|w| w.failed).map(Why::to_json).into())])
+    }
+
+    pub(super) fn setup_view(&self) -> Json {
+        let (ready, now) = (self.has_model(), self.engine());
+        let want = self.wants.iter().rev().find(|w| w.switch.is_some());
+        // Before there is any model, go on with the one that was being downloaded
+        let begun = !ready && setup::got_of(&self.files, &[MODEL]) > 0;
+        let target = want.and_then(|w| w.switch).unwrap_or(if begun { Engine::Whisper } else { now });
+        let items = self.items_of(target);
+        let got = setup::got_of(&self.files, &items);
+        let coming = want.is_some_and(|w| w.failed.is_none());
+        let state = if coming { "downloading" } else if want.is_some() { "stopped" } else if ready { "ready" } else if got > 0 { "stopped" } else { "none" };
+        let model = |e: Engine| obj([("name", e.name().into()), ("size", setup::size_of(&self.items_of(e)).into()), ("ready", self.is_ready(e).into()),
+            ("begun", self.items_of(e).last().is_some_and(|f| setup::got_of(&self.files, &[*f]) > 0).into())]);
+        obj([("ready", ready.into()), ("state", state.into()), ("use", now.name().into()), ("target", target.name().into()), ("language", self.mac.into()),
+            ("size", setup::size_of(&items).into()), ("got", got.into()), ("failure", want.and_then(|w| w.failed).map(Why::to_json).into()),
+            ("models", [Engine::Tiny, Engine::Whisper].map(model).to_vec().into()), ("library", self.files.library().to_string_lossy().into_owned().into())])
+    }
+
+    pub(super) fn tell_setup(&self) { self.tell("setup.changed", self.setup_view()); }
+    fn tell_needs(&self) { for j in self.jobs.iter().filter(|j| j.state == State::Waiting && self.need(j).is_some()) { self.tell_job(j); } }
+
+    /// Drops downloads that no one waits for any more, for example because the video was removed
+    pub(super) fn drop_unused_wants(&mut self) {
+        let needed: Vec<&str> = self.jobs.iter().filter_map(|j| self.need(j)).flat_map(|n| n.items).map(|i| i.0).collect();
+        self.wants.retain(|w| w.switch.is_some() || w.items.iter().any(|i| needed.contains(&i.0)));
+    }
+    /// Without the app, stop what it asked for. What was downloaded is kept
+    pub(super) fn drop_app_wants(&mut self) { self.wants.retain(|w| w.from == From::Ai); }
+
+    fn want(&mut self, items: Vec<File>, switch: Option<Engine>, from: From) {
+        self.wants.retain(|w| w.failed.is_none() && (switch.is_none() || w.switch.is_none()));
+        self.wants.push(Want { items, switch, from, failed: None });
+    }
+}
 
 impl Hub {
-    pub(super) fn has_model(&self) -> bool { setup::is_ready(&self.files) }
-
-    pub(super) fn setup_view(&self, s: &Inside) -> Json {
-        let (ready, got) = (self.has_model(), setup::got(&self.files));
-        let state = if ready { "ready" } else if s.getting { "downloading" } else if got > 0 || s.get_failed.is_some() { "stopped" } else { "none" };
-        let model = obj([("name", MODEL_NAME.into()), ("size", setup::size().into())]);
-        obj([("ready", ready.into()), ("state", state.into()), ("size", setup::size().into()), ("got", got.into()),
-            ("failure", s.get_failed.map(Why::to_json).into()), ("models", vec![model].into()),
-            ("library", self.files.library().to_string_lossy().into_owned().into())])
+    fn choose(&self, engine: Engine) -> Result<(), Fail> {
+        Ok(self.files.write(&self.files.data().join("model.json"), format!("{}\n", obj([("model", engine.name().into())])).as_bytes())?)
     }
 
-    pub(super) fn tell_setup(&self, s: &Inside) { s.tell("setup.changed", self.setup_view(s)); }
-
-    /// Only marks the download as wanted. `run_setup` does the work
-    pub(super) fn start_setup(&self) -> Json {
+    /// The state of the models. `languages` are the ones set on this Mac, in order; the first one we have a model for comes with TinyASR
+    pub(super) fn setup(&self, params: &Json) -> Json {
         let mut s = self.lock();
-        if !self.has_model() && !s.getting {
-            s.getting = true;
-            s.get_failed = None;
-            self.wake.notify_all();
-        }
-        self.tell_setup(&s);
-        self.setup_view(&s)
+        let set = params.get("languages").and_then(Json::as_arr).unwrap_or(&[]);
+        let found = set.iter().filter_map(Json::as_str).filter_map(|l| {
+            let code = match l.split(['-', '_']).next().unwrap_or(l) { "nb" | "nn" => "no", c => c };
+            pack_for(code)?.languages.iter().find(|o| **o == code)
+        }).next();
+        if !set.is_empty() { s.mac = found.copied().unwrap_or("en"); }
+        s.setup_view()
     }
 
-    /// Downloads the model when the app asks. If the app goes away, stops and keeps what it has.
+    /// Switches to a model, downloading it first if needed. Until then the old one stays in use
+    pub(super) fn use_model(&self, name: &str) -> Result<Json, Fail> {
+        let Some(engine) = Engine::from_name(name) else { return fail(Why::BadRequest, "unknown model") };
+        let mut s = self.lock();
+        if s.is_ready(engine) {
+            self.choose(engine)?;
+            s.wants.retain(|w| w.switch.is_none());
+        } else if !s.wants.iter().any(|w| w.switch == Some(engine) && w.failed.is_none()) {
+            let items = s.items_of(engine);
+            s.want(items, Some(engine), From::App);
+        }
+        self.wake.notify_all();
+        s.tell_setup();
+        Ok(s.setup_view())
+    }
+
+    /// Stays with the model in use. A video may still be waiting for the same download
+    pub(super) fn cancel_model(&self) -> Json {
+        let mut s = self.lock();
+        for w in &mut s.wants { w.switch = None; }
+        s.drop_unused_wants();
+        s.tell_setup();
+        s.setup_view()
+    }
+
+    /// The user agreed to download what this video needs
+    pub(super) fn allow(&self, id: &str, from: From) -> Result<Json, Fail> {
+        let mut s = self.lock();
+        let Some(at) = s.place_of(id) else { return fail(Why::NotWaiting, "not in the queue") };
+        if let Some(need) = s.need(&s.jobs[at]) {
+            if need.swap {
+                s.jobs[at].model = Some(Engine::Whisper);
+                self.jobs.save(&s.jobs[at])?;
+            }
+            if need.items.is_empty() { self.to_next(&mut s, &[id.to_string()]); }
+            else if need.swap || !s.is_coming(&need) { s.want(need.items, None, from); }
+        }
+        self.wake.notify_all();
+        let Some(job) = s.job(id) else { return Ok(Json::Null) };
+        s.tell_job(job);
+        s.tell_needs();
+        Ok(s.view(job))
+    }
+
+    /// Stops the download for this video and asks again. A download that also changes the model in use goes on
+    pub(super) fn disallow(&self, id: &str) -> Result<Json, Fail> {
+        let mut s = self.lock();
+        let Some(need) = s.job(id).and_then(|j| s.need(j)) else { return fail(Why::NotWaiting, "not waiting for a model") };
+        s.wants.retain(|w| w.switch.is_some() || !need.items.iter().any(|i| w.items.iter().any(|o| o.0 == i.0)));
+        s.tell_needs();
+        Ok(s.job(id).map_or(Json::Null, |j| s.view(j)))
+    }
+
+    /// These have their model now, so they go right after the current video
+    fn to_next(&self, s: &mut Inside, ids: &[String]) {
+        let (mut moved, rest): (Vec<Job>, Vec<Job>) = std::mem::take(&mut s.jobs).into_iter().partition(|j| ids.contains(&j.video.id));
+        s.jobs = rest;
+        let mut at = after_now(s, &s.jobs);
+        for job in &mut moved {
+            job.order = order_at(&s.jobs, at).unwrap_or(job.order);
+            if let Err(e) = self.jobs.save(job) { self.note_unsaved(job, &e); }
+            s.jobs.insert(at, job.clone());
+            at += 1;
+        }
+        for job in &moved { s.tell_job(job); }
+    }
+
+    /// Downloads what was asked for, one after another
     pub fn run_setup(&self) {
         loop {
             let mut s = self.lock();
-            while !s.getting && !s.closing { s = self.wake.wait_timeout(s, Duration::from_secs(1)).unwrap_or_else(PoisonError::into_inner).0; }
-            if s.closing { return; }
+            let items = loop {
+                if s.closing { return; }
+                if let Some(w) = s.wants.iter().find(|w| w.failed.is_none()) { break w.items.clone(); }
+                s = self.wake.wait_timeout(s, Duration::from_secs(1)).unwrap_or_else(PoisonError::into_inner).0;
+            };
             drop(s);
-            let request = request_id().unwrap_or_default();
-            self.log.write(Level::Info, "setup.started", &request, obj([("got", setup::got(&self.files).into())]));
-            let _awake = StayAwake::start();
-            let mut told = Instant::now();
-            let done = setup::download(&self.files, &mut |_| {
-                let s = self.lock();
-                if told.elapsed() > Duration::from_millis(300) { told = Instant::now(); self.tell_setup(&s); }
-                s.getting && !s.closing
-            });
-            let mut s = self.lock();
-            s.getting = false;
-            match done {
-                Ok(()) => self.log.write(Level::Info, "setup.finished", &request, obj([])),
-                Err(Fail::Stopped) => self.log.write(Level::Info, "setup.stopped", &request, obj([("got", setup::got(&self.files).into())])),
-                Err(Fail::Because(why, detail)) => {
-                    s.get_failed = Some(why);
-                    self.log.write(Level::Warn, why.event().unwrap_or("setup.failed"), &request, obj([("detail", detail.into())]));
-                }
+            self.download(&items);
+        }
+    }
+
+    pub(super) fn download(&self, items: &[File]) {
+        let same = |w: &Want| w.failed.is_none() && w.items.iter().map(|i| i.0).eq(items.iter().map(|i| i.0));
+        let request = request_id().unwrap_or_default();
+        let about = || obj([("got", setup::got_of(&self.files, items).into()), ("files", items.iter().map(|i| i.0).collect::<Vec<_>>().join(", ").into())]);
+        self.log.write(Level::Info, "setup.started", &request, about());
+        let _awake = StayAwake::start();
+        let mut told = Instant::now();
+        let done = setup::get(&self.files, items, &mut |_| {
+            let s = self.lock();
+            if told.elapsed() > Duration::from_millis(300) { told = Instant::now(); s.tell_setup(); s.tell_needs(); }
+            s.wants.iter().any(same) && !s.closing
+        });
+        let mut s = self.lock();
+        match done {
+            Ok(()) => {
+                self.log.write(Level::Info, "setup.finished", &request, about());
+                let names: Vec<&str> = items.iter().map(|i| i.0).collect();
+                let ours = s.wants.iter().position(same).map(|at| s.wants.remove(at));
+                if let Some(engine) = ours.and_then(|w| w.switch) { let _ = self.choose(engine).inspect_err(|_| self.log.write(Level::Error, "setup.unsaved", &request, obj([]))); }
+                // Whoever waited for its language goes next. A redo that held the line is already in its place
+                let waited = |j: &&Job| j.state == State::Waiting && !(j.redo && j.model == Some(Engine::Whisper)) && s.need(j).is_none() && self.used(&s, j).iter().any(|n| names.contains(n));
+                let ids: Vec<String> = s.jobs.iter().filter(waited).map(|j| j.video.id.clone()).collect();
+                self.to_next(&mut s, &ids);
+                for j in &s.jobs { s.tell_job(j); }
             }
-            self.tell_setup(&s);
-            self.wake.notify_all();
+            Err(Fail::Stopped) => self.log.write(Level::Info, "setup.stopped", &request, about()),
+            Err(Fail::Because(why, detail)) => {
+                if let Some(w) = s.wants.iter_mut().find(|w| same(w)) { w.failed = Some(why); }
+                self.log.write(Level::Warn, why.event().unwrap_or("setup.failed"), &request, obj([("detail", detail.into())]));
+            }
+        }
+        s.tell_setup();
+        s.tell_needs();
+        self.wake.notify_all();
+    }
+
+    /// The model files chosen for a video whose languages are known. Empty for one that hasn't started
+    fn used(&self, s: &Inside, job: &Job) -> Vec<&'static str> {
+        if job.model.is_none() && job.language.is_none() { return Vec::new(); }
+        match job.model.unwrap_or_else(|| s.engine()) {
+            Engine::Whisper => vec![MODEL.0],
+            Engine::Tiny => job.language.iter().chain(job.runs.iter().map(|r| &r.language)).filter_map(|l| pack_for(l)).map(|p| p.file.0).collect(),
         }
     }
 }

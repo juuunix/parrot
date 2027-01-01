@@ -20,7 +20,10 @@ const LANGUAGES: [(&str, &str); 100] = [
     ("ba", "Bashkir"), ("jw", "Javanese"), ("su", "Sundanese"), ("yue", "Cantonese"),
 ];
 
-pub fn name(code: &str) -> &str { LANGUAGES.iter().find(|(c, _)| *c == code).map_or(code, |(_, n)| n) }
+/// Languages only TinyASR knows
+const MORE: [(&str, &str); 3] = [("ky", "Kyrgyz"), ("kmr", "Kurdish"), ("ckb", "Kurdish")];
+
+pub fn name(code: &str) -> &str { LANGUAGES.iter().chain(&MORE).find(|(c, _)| *c == code).map_or(code, |(_, n)| n) }
 
 /// Whether this is a language code we may pass on
 pub fn is_known(code: &str) -> bool { LANGUAGES.iter().any(|(c, _)| *c == code) }

@@ -1,6 +1,8 @@
 //! Tests for the queue, the library and transcription. They run no real transcription and send nothing to YouTube.
 use super::*;
 use crate::setup;
+use crate::spoken::Run;
+use parrot_core::model::{pack_for, LID, MODEL, MODEL_NAME, PACKS, VAD};
 use crate::work::redo_mark;
 use std::path::Path;
 use std::sync::mpsc::channel;
@@ -12,9 +14,12 @@ fn hub(name: &str) -> Hub {
     for dir in [files.data().join("jobs"), files.library().to_path_buf()] {
         for f in std::fs::read_dir(dir).into_iter().flatten() { let p = f.unwrap().path(); if p.is_file() { files.remove_file(&p).unwrap(); } }
     }
+    // Start with Whisper only, whatever an earlier run left
+    for (m, _) in PACKS.iter().map(|p| p.file) { let _ = files.remove_file(&files.data().join(m)); }
+    let _ = files.remove_file(&files.data().join("model.json"));
     // Pretend the model is there by matching only the sizes. Nothing is really transcribed
     files.create_dir(&files.data().join("models")).unwrap();
-    for (m, item) in setup::ITEMS { files.append(&files.data().join(m)).unwrap().set_len(item.size).unwrap(); }
+    for (m, item) in [MODEL, VAD, LID] { files.append(&files.data().join(m)).unwrap().set_len(item.size).unwrap(); }
     Hub::new(files.clone(), Log::new(files)).unwrap()
 }
 
@@ -37,10 +42,10 @@ fn both(h: &Hub) {
 fn nothing_is_queued_before_the_model_is_ready() {
     let h = hub("hub-no-model");
     both(&h);
-    let (name, item) = setup::ITEMS[0];
+    let (name, item) = MODEL;
     let model = h.files.data().join(name);
     h.files.append(&model).unwrap().set_len(item.size - 1).unwrap();
-    for who in [From::App, From::Ai] { assert!(h.enqueue("aaaaaaaaaaa", who, None, false, &Stop::default()).is_err()); }
+    for who in [From::App, From::Ai] { assert!(h.enqueue("aaaaaaaaaaa", who, None, None, false, &Stop::default()).is_err()); }
     assert!(h.lock().jobs.is_empty());
     h.files.append(&model).unwrap().set_len(item.size).unwrap();
     ask(&h, APP, "aaaaaaaaaaa");
@@ -624,4 +629,136 @@ fn broken_job_files_do_not_stop_the_rest() {
     let loaded = again.jobs.load().unwrap().0;
     let saved = loaded.iter().find(|j| j.video.id == "bbbbbbbbbbb").unwrap();
     assert_eq!((&saved.video, saved.state), (&video, State::Waiting));
+}
+
+fn pretend(h: &Hub, (name, item): setup::File) { h.files.append(&h.files.data().join(name)).unwrap().set_len(item.size).unwrap(); }
+fn state(h: &Hub, id: &str) -> (String, Option<String>) {
+    let s = h.lock();
+    let v = s.view(s.job(id).unwrap());
+    (v.str("state").unwrap().into(), v.get("need").map(|n| n.str("state").unwrap().into()))
+}
+/// It was heard, and it is all in `language`
+fn heard(h: &Hub, job: &Job, language: &str) {
+    h.lock().jobs.iter_mut().find(|j| j.video.id == job.video.id).unwrap().runs = vec![Run { start: 0.0, end: 100.0, language: language.into() }];
+    h.finish(job, Err(Fail::Stopped));
+}
+fn with_tiny(name: &str) -> Hub {
+    let h = hub(name);
+    both(&h);
+    pretend(&h, pack_for("ko").unwrap().file);
+    h.call(APP, "setup.use", &obj([("model", "TinyASR".into())])).unwrap();
+    h
+}
+
+#[test]
+fn whoever_had_whisper_keeps_it_until_they_choose() {
+    let h = hub("hub-model-choice");
+    both(&h);
+    let status = |h: &Hub| { let v = h.call(APP, "setup.status", &obj([("languages", vec![Json::from("fil-PH"), "ko-KR".into(), "en".into()].into())])).unwrap(); (v.str("state").unwrap().to_string(), v.str("use").unwrap().to_string(), v.str("language").unwrap().to_string()) };
+    assert_eq!(status(&h), ("ready".into(), MODEL_NAME.into(), "ko".into()));
+    assert!(matches!(h.call(AI, "setup.use", &obj([("model", "TinyASR".into())])), Err(Fail::Because(Why::AppOnly, _))));
+    assert!(h.call(APP, "setup.use", &obj([("model", "x".into())])).is_err());
+    ask(&h, APP, "aaaaaaaaaaa");
+    ask(&h, APP, "bbbbbbbbbbb");
+    let (job, _) = h.next().unwrap();
+    assert_eq!(job.model, Some(Engine::Whisper));
+    // Not there yet: the old one stays in use while it downloads, and after a cancel
+    h.call(APP, "setup.use", &obj([("model", "TinyASR".into())])).unwrap();
+    assert_eq!(status(&h).0, "downloading");
+    assert_eq!(status(&h).1, MODEL_NAME);
+    h.call(APP, "setup.cancel", &Json::Null).unwrap();
+    assert_eq!(status(&h).0, "ready");
+    h.call(APP, "setup.use", &obj([("model", "TinyASR".into())])).unwrap();
+    pretend(&h, pack_for("ko").unwrap().file);
+    h.download(&[VAD, LID, pack_for("ko").unwrap().file]);
+    assert_eq!(status(&h), ("ready".into(), "TinyASR".into(), "ko".into()));
+    assert_eq!(h.lock().jobs[0].model, Some(Engine::Whisper), "하던 영상은 그 모델로 끝낸다");
+    h.finish(&job, Err(Fail::Stopped));
+    let again = Hub::new(h.files.clone(), h.log.clone()).unwrap();
+    both(&again);
+    assert_eq!(again.next().unwrap().0.model, Some(Engine::Whisper), "껐다 켜도 그대로다");
+    again.finish(&job, fail(Why::Removed, ""));
+    assert_eq!(again.next().unwrap().0.model, Some(Engine::Tiny));
+}
+
+#[test]
+fn a_video_in_another_language_waits_for_a_yes_and_lets_the_rest_go() {
+    let h = with_tiny("hub-model-need");
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] { ask(&h, APP, id); }
+    let (job, _) = h.next().unwrap();
+    heard(&h, &job, "en");
+    assert_eq!(state(&h, "aaaaaaaaaaa"), ("model".into(), Some("none".into())));
+    assert!(h.lock().wants.is_empty(), "허락 없이 받지 않는다");
+    let (now, _) = h.next().unwrap();
+    assert_eq!(now.video.id, "bbbbbbbbbbb");
+    h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("downloading"));
+    h.call(APP, "job.model.cancel", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("none"));
+    h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    // Removing the video stops its download, and undoing asks again
+    h.call(APP, "job.stop", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert!(h.lock().wants.is_empty());
+    ask(&h, APP, "ddddddddddd");
+    h.lock().jobs.last_mut().unwrap().model = Some(Engine::Tiny);
+    h.lock().jobs.last_mut().unwrap().runs = vec![Run { start: 0.0, end: 9.0, language: "en".into() }];
+    h.call(APP, "job.model", &obj([("videoId", "ddddddddddd".into())])).unwrap();
+    pretend(&h, pack_for("en").unwrap().file);
+    h.download(&[pack_for("en").unwrap().file]);
+    assert_eq!(state(&h, "ddddddddddd"), ("waiting".into(), None));
+    assert_eq!(line(&h), "bdc", "다 받으면 하던 영상 바로 뒤로 간다");
+    assert_eq!(line(&Hub::new(h.files.clone(), h.log.clone()).unwrap()), "bdc");
+}
+
+#[test]
+fn an_ai_never_downloads_without_being_told_to() {
+    let h = with_tiny("hub-model-ai");
+    h.leave(APP);
+    ask(&h, AI, "aaaaaaaaaaa");
+    let (job, _) = h.next().unwrap();
+    heard(&h, &job, "en");
+    ask(&h, AI, "aaaaaaaaaaa");
+    assert!(h.lock().wants.is_empty(), "다시 부탁해도 받지 않는다");
+    let quit = |h: &Hub| { { let mut s = h.lock(); let old = Instant::now() - LINGER * 2; s.app_seen = old; s.anyone_seen = old; s.people.clear(); } h.may_quit() };
+    h.call(AI, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert!(!quit(&h) && h.lock().wants.len() == 1, "허락받은 것은 앱이 없어도 받는다");
+    h.lock().wants.clear();
+    assert!(quit(&h), "대답을 기다리는 영상 때문에 계속 켜져 있지 않는다");
+    // Someone who only has Whisper is asked even for the small language model
+    let h = hub("hub-model-ai-whisper");
+    both(&h);
+    h.files.remove_file(&h.files.data().join(LID.0)).unwrap();
+    ask(&h, AI, "aaaaaaaaaaa");
+    ask(&h, APP, "bbbbbbbbbbb");
+    assert_eq!((state(&h, "aaaaaaaaaaa").0.as_str(), state(&h, "bbbbbbbbbbb").0.as_str()), ("model", "waiting"));
+}
+
+#[test]
+fn a_language_tiny_does_not_know_is_offered_to_whisper() {
+    let h = with_tiny("hub-model-swap");
+    ask(&h, APP, "aaaaaaaaaaa");
+    let (job, _) = h.next().unwrap();
+    heard(&h, &job, "ne");
+    let need = { let s = h.lock(); s.view(&s.jobs[0]).get("need").cloned().unwrap() };
+    assert_eq!((need.get("swap"), need.num("size"), need.str("model")), (Some(&Json::Bool(true)), Some(0.0), Some(MODEL_NAME)));
+    h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(h.next().unwrap().0.model, Some(Engine::Whisper));
+    assert_eq!(h.lock().engine(), Engine::Tiny, "설정은 바뀌지 않는다");
+}
+
+#[test]
+fn redoing_with_a_model_that_is_not_there_holds_the_line() {
+    let h = with_tiny("hub-model-redo");
+    h.files.remove_file(&h.files.data().join(MODEL.0)).unwrap();
+    put(&h, "글.md", "aaaaaaaaaaa", "말");
+    h.call(APP, "script.redo", &obj([("videoId", "aaaaaaaaaaa".into()), ("model", MODEL_NAME.into())])).unwrap();
+    ask(&h, APP, "bbbbbbbbbbb");
+    assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("downloading"));
+    { let s = h.lock(); let n = s.need(&s.jobs[0]).unwrap(); assert!(s.holds_the_line(&s.jobs[0], &n)); }
+    pretend(&h, MODEL);
+    h.download(&[MODEL]);
+    assert_eq!(line(&h), "ab");
+    let (job, _) = h.next().unwrap();
+    assert_eq!((job.video.id.as_str(), job.model), ("aaaaaaaaaaa", Some(Engine::Whisper)));
+    assert_eq!(h.lock().engine(), Engine::Tiny);
 }

@@ -14,8 +14,8 @@ pub struct Para { pub at: f64, pub text: String }
 
 impl Para { pub fn to_json(&self) -> Json { obj([("at", self.at.into()), ("text", self.text.as_str().into())]) } }
 
-fn sentence_ended(text: &str) -> bool {
-    text.trim_end_matches(['"', '\'', '”', '’', ')', '」', '』']).ends_with(['.', '?', '!', '…', '。', '？', '！'])
+pub fn sentence_ended(text: &str) -> bool {
+    text.trim_end_matches(['"', '\'', '”', '“', '’', '»', ')', '」', '』']).ends_with(['.', '?', '!', '…', '。', '？', '！', '।', '။', '።', '։', '۔', '؟'])
 }
 
 /// `segments` are in time order, with times relative to the whole video. `total` is the length of the video.

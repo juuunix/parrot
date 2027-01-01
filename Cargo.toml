@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/shell", "crates/worker", "crates/tool", "xtask"]
+members = ["crates/core", "crates/shell", "crates/tiny", "crates/worker", "crates/tool", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,3 +12,10 @@ rust-version = "1.89"
 lto = true
 codegen-units = 1
 strip = true
+
+# Without optimization, transcription would take longer than the video
+[profile.dev.package.parrot-tiny]
+opt-level = 3
+codegen-units = 1
+debug-assertions = false
+overflow-checks = false

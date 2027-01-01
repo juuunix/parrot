@@ -1,4 +1,4 @@
-//! Downloads the transcription models. Starts only when the app asks.
+//! Downloads the transcription models. Starts only when someone asked for them.
 use crate::fail::{fail, Fail, Why};
 use crate::tool::patience;
 use std::io;
@@ -6,35 +6,38 @@ use std::path::PathBuf;
 use std::time::Duration;
 use parrot_core::download::{fetch_watched, part_of, Item};
 use parrot_core::files::Files;
-use parrot_core::model::{MODEL, VAD};
+use parrot_core::model::LID;
 
-pub const ITEMS: [(&str, Item); 2] = [MODEL, VAD];
+/// Where a file goes in the data folder, and where it comes from
+pub type File = (&'static str, Item<'static>);
 /// Space that must stay free during and after the download
 const SPARE: u64 = 500_000_000;
 
 fn len(path: PathBuf) -> u64 { std::fs::metadata(path).map_or(0, |m| m.len()) }
 
-pub fn size() -> u64 { ITEMS.iter().map(|(_, i)| i.size).sum() }
+pub fn size_of(items: &[(&str, Item)]) -> u64 { items.iter().map(|(_, i)| i.size).sum() }
 
-/// Whether all models are there. Only sizes are compared; the hash is checked once, after the download
-pub fn is_ready(files: &Files) -> bool { ITEMS.iter().all(|(name, i)| len(files.data().join(name)) == i.size) }
+/// Only the size is compared; the hash is checked once, after the download
+pub fn have(files: &Files, (name, item): &(&str, Item)) -> bool { len(files.data().join(name)) == item.size }
 
 /// Bytes downloaded so far
-pub fn got(files: &Files) -> u64 { got_of(files, &ITEMS) }
-
-fn got_of(files: &Files, items: &[(&str, Item)]) -> u64 {
+pub fn got_of(files: &Files, items: &[(&str, Item)]) -> u64 {
     items.iter().map(|(name, i)| { let to = files.data().join(name); if len(to.clone()) == i.size { i.size } else { len(part_of(&to)).min(i.size) } }).sum()
 }
 
-/// Downloads everything. If the connection drops, resumes up to three times. When `keep` returns `false`, stops and keeps what it has.
-pub fn download(files: &Files, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
+/// The language model is small and came later than the others, so get it when it is first needed
+pub fn get_lid(files: &Files, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> { get(files, &[LID], keep) }
+
+/// Downloads all of `items`. If the connection drops, resumes up to three times. When `keep` returns `false`, stops and keeps what it has.
+pub fn get(files: &Files, items: &[(&str, Item)], keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
+    if got_of(files, items) == size_of(items) { return Ok(()); }
     // In development, use files already on this Mac as if they were downloaded, so the large models aren't fetched again
     let pretend = if cfg!(feature = "installed") { None } else { std::env::var("YTS_MODEL_FROM").ok() };
-    get_all(files, &ITEMS, pretend.as_deref(), files.free_space(files.data())?, &patience, keep)
+    get_all(files, items, pretend.as_deref(), files.free_space(files.data())?, &patience, keep)
 }
 
 fn get_all(files: &Files, items: &[(&str, Item)], pretend: Option<&str>, free: u64, rest: &dyn Fn(u64) -> Duration, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
-    let need = items.iter().map(|(_, i)| i.size).sum::<u64>() - got_of(files, items);
+    let need = size_of(items) - got_of(files, items);
     if free < need + SPARE { return fail(Why::NoSpace, format!("{free} bytes free, {need} bytes left to download")); }
     for (name, item) in items {
         let to = files.data().join(name);

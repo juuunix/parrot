@@ -61,8 +61,8 @@ extension App {
         }
     }
 
-    private var inSettings: Bool { root.sheets.contains { $0.name == L("Settings") } }
-    private var transcribing: Bool { jobs.contains { $0.state != "failed" } }
+    var inSettings: Bool { root.sheets.contains { $0.name == L("Settings") } }
+    private var transcribing: Bool { jobs.contains { $0.state != "failed" && !$0.asks } }
 
     /// Asks about the new version, once nothing else is going on. A toast that takes its place doesn't end the question.
     private func offerUpdate() {

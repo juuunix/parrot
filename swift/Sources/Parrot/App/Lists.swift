@@ -18,10 +18,11 @@ extension App {
 
     // ── In progress ──
     /// How many videos come before this one.
-    func aheadOf(_ j: Job) -> Int { jobs.filter { $0.state != "failed" && $0.order < j.order }.count }
-    func aheadOfCheck(_ c: Check) -> Int { jobs.filter { $0.state != "failed" }.count + (checks.firstIndex { $0 === c } ?? 0) }
+    func aheadOf(_ j: Job) -> Int { jobs.filter { $0.state != "failed" && $0.need == nil && $0.order < j.order }.count }
+    func aheadOfCheck(_ c: Check) -> Int { jobs.filter { $0.state != "failed" && $0.need == nil }.count + (checks.firstIndex { $0 === c } ?? 0) }
     func stateText(_ j: Job) -> String {
         if j.state == "failed" { return L("Failed") }
+        if j.need != nil { return j.asks ? L("Model download needed") : L("Downloading model") }
         if j.retrying { return L("Trying again") }
         if j.state == "downloading" { return L("Loading video · {0}%", "\(Int((j.progress * 100).rounded(.down)))") }
         if j.state == "transcribing" { return L("Transcribing · {0}%", "\(Int(j.percent.rounded(.down)))") }
@@ -49,11 +50,12 @@ extension App {
             dropped(id)
             drawNote()
             if sure { toast(L("Transcription stopped.")); return }
-            toastTimed(j.state == "failed" ? L("Removed from the list.") : L("Transcription stopped."), L("Undo")) {
+            toastTimed(j.state == "failed" ? L("Removed.") : L("Transcription stopped."), L("Undo")) {
                 Task {
                     do {
                         var p: Obj = ["videoId": id]
                         if let l = j.language { p["language"] = l }
+                        if j.redo, !j.asks, let m = j.model { p["model"] = m }
                         let made = try await self.ask(j.redo ? "script.redo" : "job.add", p)
                         // It may have been finished elsewhere in the meantime
                         if made.str("state") == "done" { await self.openScript(ScriptInfo(made.obj("video") ?? [:])); return }

@@ -10,7 +10,6 @@ extern "C" {
     fn yt_model_open(path: *const c_char) -> *mut RawModel;
     fn yt_vad_open(path: *const c_char) -> *mut RawVad;
     fn yt_transcribe(m: *mut RawModel, samples: *const f32, n: c_int, language: *const c_char) -> c_int;
-    fn yt_language(m: *mut RawModel, samples: *const f32, n: c_int) -> *const c_char;
     fn whisper_free(m: *mut RawModel);
     fn whisper_full_n_segments(m: *mut RawModel) -> c_int;
     fn whisper_full_get_segment_t0(m: *mut RawModel, i: c_int) -> i64;
@@ -39,12 +38,6 @@ impl Model {
         let c = c_path(path)?;
         // SAFETY: c outlives the call. Returns null on failure.
         NonNull::new(unsafe { yt_model_open(c.as_ptr()) }).map(Model).ok_or_else(|| format!("couldn’t load the model: {}", path.display()))
-    }
-
-    pub fn language(&mut self, samples: &[f32]) -> Option<String> {
-        // SAFETY: the length is that of the slice. The returned string is in a static table that lives as long as the program.
-        let p = unsafe { yt_language(self.0.as_ptr(), samples.as_ptr(), samples.len() as c_int) };
-        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
     }
 
     pub fn transcribe(&mut self, samples: &[f32], language: &str) -> Result<Vec<Heard>, String> {

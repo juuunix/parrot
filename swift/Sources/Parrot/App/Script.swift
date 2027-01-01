@@ -182,10 +182,9 @@ extension App {
     }
 
     func askRedo(_ s: ScriptInfo) {
-        let models = setup?.models ?? []
         let box = root.sheet(L("Transcribe again"))
         box.title(L("Transcribe this video again?")); box.text(L("The new transcript replaces the current one."))
-        let pick = SelectRow(name: L("Model"), options: models.map { ($0.name, "\($0.name) · \(Words.giga($0.size))") })
+        let pick = SelectRow(name: L("Model"), options: modelOptions(), value: setup?.use ?? "")
         box.add(pick, above: 16) { _ in 40 }
         box.row([Button(L("Cancel"), size: .sheet) { box.close() }, Button(L("Transcribe again"), kind: .primary, size: .sheet) { box.close(); self.redo(s, model: pick.value) }])
     }

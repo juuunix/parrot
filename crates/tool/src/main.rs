@@ -10,6 +10,8 @@ const HELP: &str = "Usage:
   parrot find <words>          Search titles, channel names and what was said
   parrot again <YouTube link> [--language ko]
                                Transcribe a video again. The old transcript goes to the Trash
+  parrot download <YouTube link>
+                               Download the model a video needs, then transcribe it. Only after the user said yes
   parrot trash <YouTube link>  Move a transcript to the Trash
   parrot list                  List the 20 most recent transcripts";
 
@@ -17,6 +19,17 @@ const HELP: &str = "Usage:
 const FAILED: u8 = 1;
 const WRONG_USE: u8 = 2;
 const NOT_READY: u8 = 3;
+const ASK_FIRST: u8 = 4;
+
+/// Why a command ended without a transcript
+#[derive(Debug)]
+enum End {
+    Trouble(Trouble),
+    /// The video needs a model the user hasn't agreed to download
+    Ask(String),
+}
+impl From<Trouble> for End { fn from(t: Trouble) -> End { End::Trouble(t) } }
+impl From<std::io::Error> for End { fn from(e: std::io::Error) -> End { End::Trouble(e.into()) } }
 
 struct Session { files: Files, client: Client }
 
@@ -61,10 +74,23 @@ fn show(script: &Json) {
     tell_lost(flag(script, "unsaved"));
 }
 
-fn get(link: &str) -> Result<(), Trouble> { show(&written(&mut Session::open()?, link)?); Ok(()) }
+/// "33 MB" or "1.1 GB"
+fn size(bytes: f64) -> String { if bytes < 1e9 { format!("{} MB", (bytes / 1e6).ceil()) } else { format!("{:.1} GB", bytes / 1e9) } }
+
+/// What to ask the user before the download this video needs
+fn question(id: &str, need: &Json) -> String {
+    let (names, model, bytes) = (items(need, "names").iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" and "), text(need, "model"), number(need, "size") - number(need, "got"));
+    let what = if flag(need, "swap") && bytes <= 0.0 { format!("TinyASR can’t transcribe {names}, but {model}, which is already on this Mac, can.") }
+        else if flag(need, "swap") { format!("TinyASR can’t transcribe {names}, but {model} can. It is a {} download.", size(bytes)) }
+        else if names.is_empty() { format!("This video needs a model for {model} that isn’t on this Mac yet. It is a {} download.", size(bytes)) }
+        else { format!("{names} {} spoken in this video. {model} needs its {names} model for that, which is a {} download.", if items(need, "names").len() > 1 { "are" } else { "is" }, size(bytes)) };
+    format!("{what}\nNothing has been downloaded, and the video is waiting. Ask the user first. Only if they say yes, run: parrot download {}", url_of(id))
+}
+
+fn get(link: &str) -> Result<(), End> { show(&written(&mut Session::open()?, link)?); Ok(()) }
 
 /// Returns the info of a finished transcript. For a new video, waits until transcription is done.
-fn written(s: &mut Session, link: &str) -> Result<Json, Trouble> {
+fn written(s: &mut Session, link: &str) -> Result<Json, End> {
     let found = s.call("video.check", obj([("url", link.into())]))?;
     let video = found.get("video").cloned().unwrap_or(Json::Null);
     if found.str("state") == Some("done") { return Ok(video); }
@@ -72,21 +98,39 @@ fn written(s: &mut Session, link: &str) -> Result<Json, Trouble> {
     wait(s, text(&video, "videoId"), if flag(&found, "lost") { "Can’t find the library folder, so this video is being transcribed from scratch" } else { "This is a new video, so it’s being transcribed" })
 }
 
-fn again(id: &str, language: Option<&str>) -> Result<(), Trouble> {
+fn again(id: &str, language: Option<&str>) -> Result<(), End> {
     let mut s = Session::open()?;
     s.call("script.redo", obj([("videoId", id.into()), ("language", language.map(str::to_string).into())]))?;
     show(&wait(&mut s, id, "Transcribing again")?);
     Ok(())
 }
 
-fn trash(id: &str) -> Result<(), Trouble> {
+/// The user said yes to what `question` asked
+fn download(id: &str) -> Result<(), End> {
+    let mut s = Session::open()?;
+    s.call("job.model", obj([("videoId", id.into())]))?;
+    show(&wait(&mut s, id, "Transcribing")?);
+    Ok(())
+}
+
+fn trash(id: &str) -> Result<(), End> {
     let answer = Session::open()?.call("script.trash", obj([("videoId", id.into())]))?;
     println!("Moved to the Trash: {}", text(&answer, "title"));
     Ok(())
 }
 
 /// Waits until the video in the queue is done, adding it if it isn't there. `what` is the first thing to print.
-fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
+fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, End> {
+    let mut getting = false;
+    // Never downloads by itself. Waits only if the user already agreed
+    let mut need = |job: &Json| -> Result<(), End> {
+        let Some(need) = job.get("need").filter(|n| **n != Json::Null) else { return Ok(()) };
+        match need.str("state") {
+            Some("downloading") => { if !std::mem::replace(&mut getting, true) { eprintln!("Downloading the model ({}).", size(number(need, "size"))); } Ok(()) }
+            Some("stopped") => Err(Trouble::Refused(need.get("failure").cloned().unwrap_or(Json::Null)).into()),
+            _ => Err(End::Ask(question(id, need))),
+        }
+    };
     let mut told = None;
     let mut said = false;
     // Say only once that YouTube refused and we are waiting to retry
@@ -99,6 +143,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
         let answer = match asked { Err(Trouble::Lost(_)) => { s.client = Client::reconnect(&s.files, "ai")?; continue; } a => a? };
         let job = answer.get("video").unwrap_or(&Json::Null);
         if answer.str("state") == Some("done") { return Ok(job.clone()); }
+        need(job)?;
         if told.is_none() {
             eprintln!("{what}. The video is {} long. Time needed: {}. Wait until this finishes.", clock(number(job, "duration")), about(number(job, "left")));
             told = Some(0);
@@ -109,10 +154,11 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
             let data = news.get("data").unwrap_or(&Json::Null);
             if data.str("videoId") != Some(id) { continue; }
             tell_retrying(data);
+            if news.str("news") == Some("job.changed") { need(data)?; }
             match news.str("news") {
                 Some("job.done") => return Ok(data.clone()),
                 Some("job.failed" | "job.changed") if matches!(data.str("state"), Some("failed" | "stopped")) => {
-                    return Err(Trouble::Refused(data.get("failure").cloned().unwrap_or(Json::Null)));
+                    return Err(Trouble::Refused(data.get("failure").cloned().unwrap_or(Json::Null)).into());
                 }
                 Some("job.changed") if data.str("state") == Some("transcribing") => {
                     let (done, all) = (number(data, "progress"), number(data, "duration").max(1.0));
@@ -125,7 +171,7 @@ fn wait(s: &mut Session, id: &str, what: &str) -> Result<Json, Trouble> {
             }
         }
     }
-    Err(Trouble::Lost(std::io::Error::other("couldn’t finish after several tries")))
+    Err(Trouble::Lost(std::io::Error::other("couldn’t finish after several tries")).into())
 }
 
 /// Prints two lines per transcript, plus whatever `more` adds below. Also prints how many were left out
@@ -140,14 +186,14 @@ fn show_all(answer: &Json, more: impl Fn(&Json)) {
     tell_lost(flag(answer, "lost"));
 }
 
-fn list() -> Result<(), Trouble> {
+fn list() -> Result<(), End> {
     let answer = Session::open()?.call("script.list", obj([("limit", 20.into())]))?;
     if items(&answer, "scripts").is_empty() { println!("The library is empty."); }
     show_all(&answer, |_| {});
     Ok(())
 }
 
-fn find(words: &str) -> Result<(), Trouble> {
+fn find(words: &str) -> Result<(), End> {
     let answer = Session::open()?.call("script.search", obj([("query", words.into()), ("limit", 20.into())]))?;
     if items(&answer, "scripts").is_empty() { println!("No videos mention “{words}”. Try another word."); }
     show_all(&answer, |s| {
@@ -160,8 +206,8 @@ fn find(words: &str) -> Result<(), Trouble> {
 }
 
 /// Turns the link into a video ID and runs the action. A link that isn't a YouTube video gets the same message as in `get`.
-fn with(link: &str, act: impl FnOnce(&str) -> Result<(), Trouble>) -> Result<(), Trouble> {
-    match video_id(link) { Ok(id) => act(&id), Err(_) => Session::open()?.call("video.check", obj([("url", link.into())])).map(|_| ()) }
+fn with(link: &str, act: impl FnOnce(&str) -> Result<(), End>) -> Result<(), End> {
+    match video_id(link) { Ok(id) => act(&id), Err(_) => Session::open()?.call("video.check", obj([("url", link.into())])).map(|_| ()).map_err(End::from) }
 }
 
 fn main() -> ExitCode {
@@ -175,13 +221,15 @@ fn main() -> ExitCode {
             if !parrot_core::lang::is_known(code) { eprintln!("Unknown language. Use a code, such as en for English, ko for Korean or ja for Japanese."); return ExitCode::from(WRONG_USE); }
             with(link, |id| again(id, Some(code)))
         }
+        ["download", link] => with(link, download),
         ["trash", link] => with(link, trash),
         ["list"] => list(),
         _ => { eprintln!("{HELP}"); return ExitCode::from(WRONG_USE); }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        Err(End::Ask(question)) => { println!("{question}"); ExitCode::from(ASK_FIRST) }
+        Err(End::Trouble(e)) => {
             eprintln!("{e}");
             ExitCode::from(if e.code() == "E-12" { NOT_READY } else { FAILED })
         }
@@ -225,11 +273,22 @@ mod tests {
             let (tell, told) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let client = Client::connect(&files, "ai").unwrap();
-                let _ = tell.send(written(&mut Session { files, client }, "https://youtu.be/aaaaaaaaaaa").map(|v| v.str("title").map(str::to_string)).map_err(|e| e.to_string()));
+                let _ = tell.send(written(&mut Session { files, client }, "https://youtu.be/aaaaaaaaaaa").map(|v| v.str("title").map(str::to_string)).map_err(|e| format!("{e:?}")));
             });
             let answer = told.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| panic!("{last}에서 끊기면 끝나지 않아요"));
             assert_eq!(answer, Ok(Some("다 됐어요".into())), "{last}");
             assert!(worker.join().unwrap()[1].ends_with(&["watch".into(), "job.add".into()]), "{last}");
         }
+    }
+
+    #[test]
+    fn says_what_to_ask_before_a_download() {
+        let need = |swap: bool, name: &str, model: &str, bytes: f64| obj([("swap", swap.into()), ("names", vec![Json::from(name)].into()), ("model", model.into()), ("size", bytes.into()), ("got", 0.0.into())]);
+        let said = question("aaaaaaaaaaa", &need(false, "English", "TinyASR", 33_400_935.0));
+        assert!(said.starts_with("English is spoken in this video. TinyASR needs its English model for that, which is a 34 MB download.\nNothing has been downloaded"), "{said}");
+        assert!(question("aaaaaaaaaaa", &need(true, "Nepali", "Whisper large-v3", 0.0)).contains("already on this Mac"));
+        // The command that downloads must not be among those Claude Code may run without asking
+        let allowed = include_str!("../../core/src/skill.md").lines().find(|l| l.starts_with("allowed-tools:")).unwrap();
+        assert!(!allowed.contains("download") && !allowed.contains("}}\" *"), "{allowed}");
     }
 }

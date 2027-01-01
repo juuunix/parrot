@@ -9,7 +9,7 @@ extension App {
         return ((inHome ? [L("Home")] : []) + rest).joined(separator: " › ")
     }
 
-    func loadSetup() async { if let r = try? await ask("setup.status", with: "state") { putSetup(Setup(r)) } }
+    func loadSetup() async { if let r = try? await ask("setup.status", ["languages": Locale.preferredLanguages], with: "state") { putSetup(Setup(r)) } }
 
     func putSetup(_ v: Setup) {
         let before = setup
@@ -23,6 +23,8 @@ extension App {
         settingRows.forEach { $0() }
         let started = before != nil && before?.state != v.state
         if before == nil || before?.ready != v.ready || started { drawTop(); drawLists(); if openIsJob { drawWaiting() } }
+        // The download went on after the settings were closed, and then stopped
+        if before?.state == "downloading", v.ready, let failure = v.failure, !inSettings { toast(failure.shown.title) }
         let justReady = before?.ready == false && v.ready
         if open == nil, justReady, let first = jobs.first(where: { $0.state != "failed" }) {
             // Show the waiting video if there is one, otherwise the hint for the first video
@@ -32,25 +34,35 @@ extension App {
         } else if openIsJob, !justReady { drawWaiting() }
     }
 
-    private func getModel(_ button: Button) {
-        button.isEnabled = false
+    /// Switches to a model, downloading it first if it isn't here.
+    private func useModel(_ name: String, _ button: Button? = nil) {
+        button?.isEnabled = false
         Task {
-            do { putSetup(Setup(try await ask("setup.download", with: "state"))) } catch {
-                button.isEnabled = true
+            do { putSetup(Setup(try await ask("setup.use", ["model": name], with: "state"))) } catch {
+                button?.isEnabled = true
                 toast(Failure(error).shown.title)
+                settingRows.forEach { $0() }
             }
         }
     }
+    private func cancelModel() { Task { if let r = try? await ask("setup.cancel", with: "state") { putSetup(Setup(r)) } } }
 
-    /// The reason and the button to show when the model is not being downloaded. No reason if the download was never started.
-    func modelStop(naming: Bool = false, kind: Button.Kind = .primary, size: Button.Size = .note) -> (why: String?, button: Button) {
-        let v = setup!, stopped = v.state == "stopped", bad = stopped && ["no-space", "mismatch"].contains(v.failure?.reason ?? "")
-        var b: Button!
-        b = Button(bad ? L("Retry") : stopped ? L("Resume download") : naming ? L("Download model · {0}", Words.giga(v.size)) : L("Download · {0}", Words.giga(v.size)), kind: kind, size: size) { self.getModel(b) }
-        return (bad ? v.failure?.shown.title : stopped ? L("The download stopped. You can pick up where it left off.") : nil, b)
+    /// The models to choose from. The ones that aren't here say so.
+    func modelOptions() -> [PickBox.Option] { (setup?.models ?? []).map { .init(value: $0.name, title: $0.name, note: $0.ready ? nil : L("Download needed")) } }
+    private func words(_ model: String) -> (String, String?) {
+        model == "TinyASR" ? (L("Transcribes quickly"), L("Downloads a separate model for each language")) : (L("Transcribes more slowly"), L("Transcribes many languages with one model"))
     }
 
-    private func modelBar() -> Bar {
+    /// The reason and the button to show when there is no model and none is being downloaded. No reason if the download was never started.
+    func modelStop(size: Button.Size = .note) -> (why: String?, button: Button) {
+        let v = setup!, name = firstPick ?? (v.target.isEmpty ? "TinyASR" : v.target), model = v.models.first { $0.name == name }
+        let mine = name == v.target, bad = mine && ["no-space", "mismatch"].contains(v.failure?.reason ?? ""), begun = model?.begun ?? false
+        var b: Button!
+        b = Button(bad ? L("Retry") : begun ? L("Resume download") : L("Download · {0}", Words.bytes(model?.size ?? 0)), kind: .primary, size: size) { self.useModel(name, b) }
+        return (bad ? v.failure?.shown.title : begun || mine && v.failure != nil ? L("The download stopped. You can pick up where it left off.") : nil, b)
+    }
+
+    private func makeBar() -> Bar {
         let bar = Bar()
         bar.value = setup.map { $0.got / $0.size } ?? 0
         bar.setAccessibilityLabel(L("Model download"))
@@ -59,22 +71,59 @@ extension App {
     private func metaLabel(_ s: String) -> Label {
         var style = TextStyle.meta
         style.tabular = true
-        let label = Label(style.string(s, color: Color.muted))
+        let label = Label(style.string(s, color: Color.muted, align: .right))
         label.setFrameSize(label.size())
         return label
     }
-    private func gotText(_ v: Setup) -> String { "\(Words.giga(v.got)) / \(Words.giga(v.size))" }
+
+    /// A model name with the Korean object particle, which follows how the name is read aloud.
+    private func object(_ model: String) -> String { inKorean ? model + (model == "TinyASR" ? "을" : "를") : model }
 
     private func modelRow() -> SettingRow {
         SettingRow { [unowned self] in
             let v = setup!, name = L("Speech recognition model")
-            if v.state == "ready" {
-                let models = v.models.map { "\($0.name) · \(Words.giga($0.size))" }.joined(separator: ", ")
-                return .init(name: name, right: metaLabel(L("Ready")), small: TextStyle.small.string(models, color: Color.muted))
+            if v.state == "downloading" {
+                // Wide enough for the largest numbers, so that nothing moves while it counts
+                let got = metaLabel(Words.bytes(v.size, slash: v.size)), bar = makeBar(), cancel = Button(L("Cancel"), size: .sheet) { self.cancelModel() }, right = Box()
+                got.frame.size.width += 4
+                right.setFrameSize(NSSize(width: got.frame.width + 14 + cancel.frame.width, height: 32))
+                got.frame.origin = NSPoint(x: 0, y: (32 - got.frame.height) / 2); cancel.frame.origin = NSPoint(x: got.frame.width + 14, y: 0)
+                right.add(got, cancel)
+                modelBar = bar; modelGot = got
+                count()
+                return .init(name: name, right: right, small: v.ready ? TextStyle.small.string(L("Using {0} while {1} downloads", object(v.use), object(v.target)), color: Color.muted) : nil, wide: bar)
             }
-            if v.state == "downloading" { return .init(name: name, right: metaLabel(gotText(v)), wide: modelBar()) }
-            let (why, button) = modelStop(size: .sheet)
-            return .init(name: name, right: button, small: why.map { TextStyle.small.string($0, color: Color.error) })
+            if !v.ready {
+                let (why, button) = modelStop(size: .sheet)
+                return .init(name: name, right: button, small: why.map { TextStyle.small.string($0, color: Color.error) })
+            }
+            let pick = PickBox(modelOptions(), value: v.use, label: name)
+            pick.onPick = { [unowned self] in useModel($0) }
+            let (one, two) = words(v.use)
+            return .init(name: name, right: pick, small: v.failure.map { TextStyle.small.string($0.shown.title, color: Color.error) } ?? TextStyle.small.string([one, two].compactMap { $0 }.joined(separator: "\n"), color: Color.muted))
+        }
+    }
+    /// Moves the bar and the numbers in settings. Redrawing the row would replace the button under the mouse. False if they aren't there.
+    @discardableResult
+    private func count() -> Bool {
+        guard let v = setup, v.state == "downloading", let bar = modelBar, let got = modelGot else { return false }
+        bar.value = v.got / max(v.size, 1)
+        var style = TextStyle.meta; style.tabular = true
+        got.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .right)
+        return bar.window != nil
+    }
+
+    private func languageRow() -> SettingRow {
+        SettingRow { [unowned self] in
+            // Each language is written in itself, so that anyone can find theirs
+            let pick = PickBox([.init(value: "", title: L("Same as Mac")), .init(value: "en", title: "English"), .init(value: "ko", title: "한국어")], value: chosenLanguage ?? "", label: L("App language"))
+            pick.onPick = { [unowned self] in
+                chosenLanguage = $0.isEmpty ? nil : $0
+                Shell.call("setting.set", ["name": "language", "value": $0.isEmpty ? NSNull() : $0 as Any])
+                applyLanguage()
+                relabel()
+            }
+            return .init(name: L("App language"), right: pick)
         }
     }
     private func folderRow() -> SettingRow {
@@ -83,25 +132,49 @@ extension App {
         }
     }
 
-    /// The first-launch screen. The logo and the area below it stay put when the state changes.
+    /// The first-launch screen: pick a model, then watch it download.
     func setupView() -> CenterBody {
         let body = CenterBody()
         body.maxWidth = 560
         let logo = Label(SideView.logo(size: 34))
         logo.setAccessibilityLabel("Parrot")
         let s = logo.size(); logo.setFrameSize(NSSize(width: s.width + 2, height: s.height + 2))
-        let act = Box(); act.setFrameSize(NSSize(width: 280, height: 40))
+        let act = Box(), w = ModelCard.wide
+        weak var bar: Bar?, got: Label?
         let draw = { [unowned self, weak body, weak act] in
             guard let body, let act, body.superview != nil || body.window == nil, let v = setup else { return }
             let now = v.state == "downloading"
-            let stop = now ? nil : modelStop(naming: true, kind: .setup, size: .center)
-            body.setText(now ? L("Downloading the model.") : stop?.why ?? L("You need the speech recognition model to transcribe videos."), color: stop?.why != nil ? Color.error : Color.muted)
+            if now, let bar, let got {
+                bar.value = v.got / v.size
+                var style = TextStyle.meta; style.tabular = true
+                got.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .center)
+                return
+            }
             act.removeAll()
             if now {
-                let bar = modelBar(), l = metaLabel(gotText(v))
-                bar.frame = NSRect(x: 0, y: 6, width: 280, height: 5); l.frame.origin = NSPoint(x: (280 - l.frame.width) / 2, y: 40 - l.frame.height)
-                act.add(bar, l)
-            } else if let b = stop?.button { b.frame = NSRect(x: 0, y: 0, width: 280, height: 40); act.addSubview(b) }
+                let b = makeBar(), l = metaLabel("")
+                b.frame = NSRect(x: (w - 280) / 2, y: 6, width: 280, height: 5); l.frame = NSRect(x: 0, y: 23, width: w, height: 20)
+                var style = TextStyle.meta; style.tabular = true
+                l.text = style.string(Words.bytes(v.got, slash: v.size), color: Color.muted, align: .center)
+                act.add(b, l); bar = b; got = l
+                act.setFrameSize(NSSize(width: w, height: 43))
+                body.setText(L("Downloading {0}.", v.target))
+            } else {
+                if firstPick == nil { firstPick = v.target.isEmpty ? "TinyASR" : v.target }
+                let (why, button) = modelStop(size: .center)
+                var y: CGFloat = 0
+                for m in v.models {
+                    let (one, two) = words(m.name), tiny = m.name == "TinyASR"
+                    let card = ModelCard(name: m.name, words: one, more: two, size: Words.dots(tiny ? Words.language(v.language) : nil, Words.bytes(m.size)), recommended: tiny, on: m.name == firstPick) { [unowned self] in firstPick = m.name; settingRows.forEach { $0() } }
+                    card.frame.origin = NSPoint(x: 0, y: y); y += card.frame.height + 8
+                    act.addSubview(card)
+                }
+                button.frame = NSRect(x: 0, y: y + 8, width: w, height: 40)
+                act.addSubview(button)
+                act.setFrameSize(NSSize(width: w, height: y + 48))
+                body.setText(why ?? L("Choose a speech recognition model for your transcripts."), color: why != nil ? Color.error : Color.muted)
+            }
+            if body.superview != nil { main.relayout() }
         }
         body.top = logo
         body.custom = act
@@ -128,9 +201,9 @@ extension App {
         }
         box.topPad = 20
         box.add(head, below: 12) { _ in 32 }
-        let rows = [folderRow(), connectRow(), modelRow(), updateRow()]
+        let model = modelRow(), rows = [folderRow(), languageRow(), model, connectRow(), updateRow()]
         for r in rows { box.add(r) { r.height($0) } }
-        liveRows += rows.map { r in (r, { r.redraw() }) }
+        liveRows += rows.map { r in (r, { [unowned self] in if r !== model || !count() { r.redraw() } }) }
         // Read the connection state after the sheet is up. Its dialog can't open over the settings
         putConnection(Shell.call("connection"))
         // If the connection file has to change, for example after moving the library here, ask once settings is closed

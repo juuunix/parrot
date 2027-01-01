@@ -10,9 +10,10 @@ mod tidy;
 mod tests;
 
 use line::next_order;
+use model::Want;
 use crate::child::Stop;
 use crate::fail::{fail, Fail, Why};
-use crate::jobs::{From, Job, Jobs, State};
+use crate::jobs::{Engine, From, Job, Jobs, State};
 use crate::library::{Entry, Library};
 use crate::tool::Tool;
 use crate::youtube::Video;
@@ -26,14 +27,13 @@ use parrot_core::files::Files;
 use parrot_core::json::{obj, Json};
 use parrot_core::link;
 use parrot_core::log::{request_id, Level, Log};
-use parrot_core::model::MODEL_NAME;
 use parrot_core::time;
 
 /// How long to keep going after the caller is gone. Leaves time for the app to drop and reconnect
 const LINGER: Duration = Duration::from_secs(4);
 
 /// Only the app may change the queue and the setup. This guards against mistakes by the AI
-const APP_ONLY: [&str; 7] = ["job.move", "job.stop", "job.retry", "script.rename", "script.restore", "setup.download", "library.set"];
+const APP_ONLY: [&str; 9] = ["job.move", "job.stop", "job.retry", "script.rename", "script.restore", "setup.use", "setup.cancel", "job.model.cancel", "library.set"];
 
 pub struct Hub {
     pub files: Files,
@@ -66,9 +66,11 @@ struct Inside {
     stuck: bool,
     /// Transcripts sent to the Trash, written back under the same name on undo. Only recent ones are kept
     trashed: Vec<Trashed>,
-    /// Whether the model is downloading, and why it stopped
-    getting: bool,
-    get_failed: Option<Why>,
+    files: Files,
+    /// The language of this Mac. Its model comes with TinyASR
+    mac: &'static str,
+    /// Model downloads someone asked for, in order
+    wants: Vec<Want>,
 }
 
 /// A transcript sent to the Trash. `undo` is the number used to ask for it back
@@ -103,7 +105,7 @@ struct Person {
 enum Which<'a> { Path(&'a str), Id(&'a str) }
 
 impl Inside {
-    fn new(jobs: Vec<Job>) -> Inside {
+    fn new(files: Files, jobs: Vec<Job>) -> Inside {
         let now = Instant::now();
         Inside {
             moving: false,
@@ -118,8 +120,9 @@ impl Inside {
             lost: false,
             stuck: false,
             trashed: Vec::new(),
-            getting: false,
-            get_failed: None,
+            files,
+            mac: "en",
+            wants: Vec::new(),
         }
     }
 
@@ -145,7 +148,12 @@ impl Inside {
     fn view(&self, job: &Job) -> Json {
         let now = self.doing(&job.video.id);
         let Json::Obj(mut items) = job.to_json() else { return Json::Null };
-        items.retain(|(k, _)| k != "requestId");
+        items.retain(|(k, _)| k != "requestId" && k != "runs");
+        // It waits for a model, not for its turn
+        if let Some(need) = self.need(job).filter(|_| job.state == State::Waiting && now.is_none()) {
+            for (k, v) in &mut items { if k == "state" { *v = "model".into(); } }
+            items.push(("need".into(), self.need_view(&need)));
+        }
         items.push(("progress".into(), now.map_or(0.0, |n| n.progress).into()));
         items.push(("failure".into(), job.error.map(Why::to_json).into()));
         items.push(("retrying".into(), now.is_some_and(|n| n.retrying).into()));
@@ -156,18 +164,21 @@ impl Inside {
 
     /// Rough time (seconds) until this job is done, including the videos ahead of it.
     fn left(&self, job: &Job) -> f64 {
-        // Transcribing 5 minutes took 70 to 89 seconds on the development Mac. Downloading and loading the model are added separately
-        const RATE: f64 = 0.28;
+        // Seconds per second of video. Transcribing 5 minutes on the development Mac took 7 to 9 seconds with TinyASR and 70 to 89 with Whisper. Downloading and loading the model are added separately
+        const TINY: f64 = 0.03;
+        const WHISPER: f64 = 0.28;
         const START: f64 = 20.0;
+        let normal = self.engine();
+        let rate_of = |j: &Job| if j.model.unwrap_or(normal) == Engine::Tiny { TINY } else { WHISPER };
         let one = |j: &Job| match self.doing(&j.video.id) {
             Some(n) if j.state == State::Transcribing => {
                 let done = n.progress - n.first.unwrap_or(0.0);
-                let rate = if done > 60.0 { n.begin.elapsed().as_secs_f64() / done } else { RATE };
+                let rate = if done > 60.0 { n.begin.elapsed().as_secs_f64() / done } else { rate_of(j) };
                 (j.video.seconds - n.progress).max(0.0) * rate
             }
-            _ => j.video.seconds * RATE + START,
+            _ => j.video.seconds * rate_of(j) + START,
         };
-        self.jobs.iter().filter(|j| j.state != State::Failed && j.order <= job.order).map(one).sum::<f64>()
+        self.jobs.iter().filter(|j| j.state != State::Failed && j.order <= job.order && (j.video.id == job.video.id || j.state != State::Waiting || self.need(j).is_none())).map(one).sum::<f64>()
     }
 }
 
@@ -185,6 +196,8 @@ impl Hub {
                 order: next_order(&list),
                 from: From::App,
                 language: None,
+                model: None,
+                runs: Vec::new(),
                 redo: false,
                 error: Some(Why::Unknown),
                 failed_at: Some(time::now_millis() as f64),
@@ -202,7 +215,7 @@ impl Hub {
         }
         let tool = Tool::new(files.clone(), log.clone());
         if let Err(e) = tool.unpack() { log.write(Level::Error, "tool.missing", &request_id()?, obj([("detail", e.to_string().into())])); }
-        Ok(Hub { files, log, jobs, tool, state: Mutex::new(Inside::new(list)), wake: Condvar::new(), saving: Mutex::default() })
+        Ok(Hub { files: files.clone(), log, jobs, tool, state: Mutex::new(Inside::new(files, list)), wake: Condvar::new(), saving: Mutex::default() })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inside> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -264,11 +277,15 @@ impl Hub {
             "script.trash" => self.trash(which()?),
             "script.restore" => self.restore(params.num("undo").unwrap_or(0.0) as u64),
             "script.rename" => self.rename(which()?, params.str("title").unwrap_or("")),
-            // There is only one model for now, so just check that it is a known one
-            "script.redo" if params.str("model").is_some_and(|m| m != MODEL_NAME) => fail(Why::BadRequest, "모르는 모델이에요"),
-            "script.redo" => self.redo(id()?, from, params.str("language"), &stop),
-            "setup.status" => Ok(self.setup_view(&self.lock())),
-            "setup.download" => Ok(self.start_setup()),
+            "script.redo" => {
+                let model = match params.str("model") { Some(m) => Some(Engine::from_name(m).map_or_else(|| fail(Why::BadRequest, "모르는 모델이에요"), Ok)?), None => None };
+                self.redo(id()?, from, params.str("language"), model, &stop)
+            }
+            "job.model" => self.allow(id()?, from),
+            "job.model.cancel" => self.disallow(id()?),
+            "setup.status" => Ok(self.setup(params)),
+            "setup.use" => self.use_model(params.str("model").unwrap_or("")),
+            "setup.cancel" => Ok(self.cancel_model()),
             "library.set" => self.move_library(params.str("path").unwrap_or(""), params.get("move") == Some(&Json::Bool(true))),
             _ => fail(Why::BadRequest, format!("모르는 부탁이에요: {method}")),
         }
@@ -298,8 +315,8 @@ impl Hub {
         // Without the app, stop the videos it asked for and resume them next time
         let from_ai = |id: &str| s.job(id).is_some_and(|j| j.from == From::Ai);
         if let Some(n) = s.now.as_ref().filter(|n| now - s.app_seen > LINGER && !from_ai(&n.id)) { n.stop.stop(); }
-        if now - s.app_seen > LINGER { s.getting = false; }
-        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed);
+        if now - s.app_seen > LINGER { s.drop_app_wants(); }
+        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed && s.need(j).is_none_or(|n| s.is_coming(&n)));
         if work_left || now - s.anyone_seen < LINGER { return false; }
         s.closing = true;
         self.wake.notify_all();

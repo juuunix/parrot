@@ -243,7 +243,7 @@ impl Hub {
         let _ = self.refresh(&mut s);
         self.bring_back(&mut s);
         s.tell_library();
-        self.tell_setup(&s);
+        s.tell_setup();
         Ok(obj([("moved", made.len().into()), ("left", left.into())]))
     }
 

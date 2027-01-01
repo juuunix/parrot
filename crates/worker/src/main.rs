@@ -12,6 +12,7 @@ mod script;
 mod search;
 mod server;
 mod setup;
+mod spoken;
 mod text;
 mod tool;
 mod wav;
@@ -27,7 +28,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
         ["serve"] => server::serve().map_err(|e| e.to_string()),
-        ["listen", wav, model, vad, skip, language] => listen::child(Path::new(wav), Path::new(model), Path::new(vad), skip.parse().unwrap_or(0), Some(language).filter(|l| *l != "auto")),
+        ["plan", wav, vad, lid] => listen::plan(Path::new(wav), Path::new(vad), Path::new(lid)),
+        ["listen", wav, vad, order] => listen::child(Path::new(wav), Path::new(vad), order),
         _ => Err("Parrot starts this program by itself. Use the parrot command instead.".into()),
     };
     match done { Ok(()) => ExitCode::SUCCESS, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } }

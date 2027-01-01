@@ -105,11 +105,34 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
         // Start with nothing focused
         window.initialFirstResponder = nil
         window.makeFirstResponder(nil)
-        #if INSTALLED
-        root.installGlass()
-        #else
-        if ProcessInfo.processInfo.environment["YTS_NO_GLASS"] == nil { root.installGlass() }
+        addGlass()
+    }
+
+    private func addGlass() {
+        #if !INSTALLED
+        if ProcessInfo.processInfo.environment["YTS_NO_GLASS"] != nil { return }
         #endif
+        root.installGlass()
+    }
+
+    /// Makes the whole UI again, because its text is set when it is made. What was open stays open.
+    private func relabel() {
+        let old = app!
+        old.updateTimer?.invalidate(); old.toastTimer?.invalidate(); old.updateOffering = false
+        root = RootView()
+        window.contentView = root
+        addGlass()
+        makeApp()
+        NSApp.mainMenu = makeMenu()
+        app.library = old.library; app.jobs = old.jobs; app.setup = old.setup; app.connection = old.connection; app.open = old.open; app.tries = old.tries; app.lost = old.lost
+        app.update = old.update; app.updateWanted = old.updateWanted; app.drawnOnce = true
+        app.side.link.value = old.side.link.value; app.side.link.isEnabled = old.side.link.isEnabled
+        app.side.find.value = old.side.find.value; app.search()
+        app.drawLists(); app.drawMain()
+        window.makeFirstResponder(nil)
+        app.openSettings()
+        app.watchUpdates()
+        Task { await app.loadJobs(); await app.loadLibrary() }
     }
 
     /// Connects what the UI asks macOS to do.
@@ -156,11 +179,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
         }
         app.notify = { [unowned self] id, title in
             #if !INSTALLED
-            if trying != nil { print("맥 알림: 스크립트가 준비됐어요 / \(title)"); return }
+            if trying != nil { print("맥 알림: 스크립트가 준비되었습니다 / \(title)"); return }
             #endif
             send(id, L("Transcript ready"), title)
         }
         app.onDrawn = { [unowned self] in unveil() }
+        // Not while the choice is still being handled by the view that goes away
+        app.relabel = { [unowned self] in DispatchQueue.main.async { self.relabel() } }
     }
 
     private func watchEvents() {
