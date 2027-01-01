@@ -109,7 +109,12 @@ impl Style {
     }
     /// The models write « and » for every language
     pub fn quoted(&self, word: String) -> String {
-        let (open, close) = self.quotes.unwrap_or(match self.code.split(['-', '_']).next() { Some("fr" | "ru" | "uk" | "be" | "it" | "es" | "pt" | "el" | "fa" | "hy" | "no") => ('«', '»'), Some("de" | "cs" | "sk" | "bg" | "sl") => ('„', '“'), _ => ('“', '”') });
+        let usual = match self.code.split(['-', '_']).next() {
+            Some("fr" | "ru" | "uk" | "be" | "it" | "es" | "pt" | "el" | "fa" | "hy" | "no") => ('«', '»'),
+            Some("de" | "cs" | "sk" | "bg" | "sl") => ('„', '“'),
+            _ => ('“', '”'),
+        };
+        let (open, close) = self.quotes.unwrap_or(usual);
         word.replace('«', &open.to_string()).replace('»', &close.to_string())
     }
 }

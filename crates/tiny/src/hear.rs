@@ -61,13 +61,30 @@ pub struct Hearing<'a> {
     last_word: f64,
 }
 
+/// What the model made of the sound of one piece
+struct Heard {
+    encoded: Vec<f32>,
+    /// The frame each row of `encoded` comes from
+    rows: Vec<usize>,
+    /// Where the piece ends
+    to: usize,
+    /// Whether the speaker had finished there
+    ended: bool,
+    /// Where the sound stopped, if that was before `to`
+    until: Option<usize>,
+}
+
+/// How much is heard again after a cut: more when it was in the middle of a sentence
+fn again_after(sentence: bool) -> usize { if sentence { SECOND } else { 4 * SECOND } }
+
 impl<'a> Hearing<'a> {
     /// `from`, `to`: seconds. `done`: the end of the last piece of an earlier run to continue from, and whether it ended a sentence.
     pub fn new(model: &'a Model, language: usize, flags: &'a [bool], read: &'a Read<'a>, (from, to): (f64, f64), done: Option<(f64, bool)>) -> Hearing<'a> {
         let frame = |s: f64| ((s / FRAME_SECONDS).round() as usize).min(flags.len());
         let (first, at) = (frame(from), frame(done.map_or(from, |d| d.0.max(from))));
         let fresh = done.is_none_or(|d| d.1);
-        Hearing { model, language, flags, read, first, at, end: frame(to), again: if done.is_none() { 0 } else if fresh { SECOND } else { 4 * SECOND }, fresh, last_word: at as f64 * FRAME_SECONDS }
+        let again = if done.is_some() { again_after(fresh) } else { 0 };
+        Hearing { model, language, flags, read, first, at, end: frame(to), again, fresh, last_word: at as f64 * FRAME_SECONDS }
     }
 
     /// The sound of frames `from..to`, and the frame each row of the result comes from
@@ -86,49 +103,57 @@ impl<'a> Hearing<'a> {
         Ok((out, rows))
     }
 
+    /// Hears from the next speech until the speaker has finished, or as much as fits in one piece
+    fn hear(&self, speech: usize) -> Res<Heard> {
+        let m = self.model;
+        let from = self.at.saturating_sub(self.again).max(self.first);
+        let limit = (speech + LONGEST).min(self.end);
+        let (mut to, mut quiet) = (speech, 0);
+        while to < limit && quiet < LONG_PAUSE {
+            quiet = if self.flags[to] { 0 } else { quiet + 1 };
+            to += 1;
+            let after = to + SHORT_PAUSE;
+            if quiet == SHORT_PAUSE && m.decoder.finds_turn_end() && after <= self.end && !self.flags[to..after].contains(&true) {
+                let (sound, rows) = self.sound(from, to, 0)?;
+                let encoded = m.encode(&sound, self.language);
+                if !encoded.is_empty() && m.decoder.turn_end(&encoded, self.language).is_some_and(|p| p > 0.5) {
+                    // Silence added here would make the model less sure, and it isn't needed: this is what gets transcribed
+                    return Ok(Heard { encoded, rows, to: after, ended: true, until: Some(to) });
+                }
+            }
+        }
+        let (sound, rows) = self.sound(from, to, TAIL)?;
+        Ok(Heard { encoded: m.encode(&sound, self.language), rows, to, ended: quiet >= LONG_PAUSE || to == self.end, until: None })
+    }
+
+    /// For a piece cut while the speaker goes on: keeps whole sentences, or cuts at the longest pause. The rest is heard again with the next piece.
+    fn keep_sentences(&mut self, words: &mut Vec<Draft>, to: usize) {
+        let style = &self.model.styles[self.language];
+        let sentence = (0..words.len() - 1).rev().find(|&i| style.ends(&words[i].text));
+        // A cut inside a word would leave a space there, so that takes a much longer pause
+        let pause = |i: &usize| words[i + 1].first - words[*i].last - if words[i + 1].joined { 0.3 } else { 0.0 };
+        let cut = sentence.or_else(|| (0..words.len() - 1).max_by(|a, b| pause(a).total_cmp(&pause(b)))).unwrap_or(0);
+        let middle = ((words[cut].last + words[cut + 1].first) / 2.0 / FRAME_SECONDS).round() as usize;
+        self.at = middle.clamp(self.at + 1, to);
+        self.again = again_after(sentence.is_some());
+        words.truncate(cut + 1);
+    }
+
     /// The next piece that has words. `None` at the end.
     pub fn next_piece(&mut self) -> Res<Option<Piece>> {
         let (m, style) = (self.model, &self.model.styles[self.language]);
         while let Some(speech) = (self.at..self.end).find(|&f| self.flags[f]) {
-            let from = self.at.saturating_sub(self.again).max(self.first);
-            let limit = (speech + LONGEST).min(self.end);
-            let (mut to, mut quiet, mut finished) = (speech, 0, None);
-            while to < limit && quiet < LONG_PAUSE {
-                quiet = if self.flags[to] { 0 } else { quiet + 1 };
-                to += 1;
-                if quiet == SHORT_PAUSE && m.decoder.finds_turn_end() && to + SHORT_PAUSE <= self.end && !self.flags[to..to + SHORT_PAUSE].contains(&true) {
-                    let (sound, rows) = self.sound(from, to, 0)?;
-                    let encoded = m.encode(&sound, self.language);
-                    if !encoded.is_empty() && m.decoder.turn_end(&encoded, self.language).is_some_and(|p| p > 0.5) {
-                        // Silence added here would make the model less sure, and it isn't needed: this is what gets transcribed
-                        finished = Some((encoded, rows, to));
-                        to += SHORT_PAUSE;
-                        break;
-                    }
-                }
-            }
-            let ended = finished.is_some() || quiet >= LONG_PAUSE || to == self.end;
-            let (encoded, rows, heard) = match finished {
-                Some((e, r, heard)) => (e, r, Some(heard)),
-                None => { let (sound, rows) = self.sound(from, to, TAIL)?; (m.encode(&sound, self.language), rows, None) }
-            };
-            let mut tokens = m.text(&encoded, self.language);
-            for t in &mut tokens { t.frame = rows[(t.frame as usize).min(rows.len() - 1)] as u32; }
+            let heard = self.hear(speech)?;
+            let mut tokens = m.text(&heard.encoded, self.language);
+            for t in &mut tokens { t.frame = heard.rows[(t.frame as usize).min(heard.rows.len() - 1)] as u32; }
             let mut words = since(drafts(&m.pieces, &tokens), self.at as f64 * FRAME_SECONDS - 0.02);
-            if let (Some(heard), Some(w)) = (heard, words.last_mut()) { heard_until(w, heard as f64 * FRAME_SECONDS); }
+            if let (Some(until), Some(w)) = (heard.until, words.last_mut()) { heard_until(w, until as f64 * FRAME_SECONDS); }
             let start = self.at;
-            if ended || words.len() < 2 {
-                if let Some(w) = words.last_mut().filter(|w| ended && !style.ends(&w.text)) { w.text = style.stopped(&w.text); }
-                (self.at, self.again) = (to, 0);
+            if heard.ended || words.len() < 2 {
+                if let Some(w) = words.last_mut().filter(|w| heard.ended && !style.ends(&w.text)) { w.text = style.stopped(&w.text); }
+                (self.at, self.again) = (heard.to, 0);
             } else {
-                // Keep whole sentences, or cut at the longest pause. The rest is heard again with the next piece
-                let sentence = (0..words.len() - 1).rev().find(|&i| style.ends(&words[i].text));
-                // A cut inside a word would leave a space there, so that takes a much longer pause
-                let pause = |i: &usize| words[i + 1].first - words[*i].last - if words[i + 1].joined { 0.3 } else { 0.0 };
-                let cut = sentence.or_else(|| (0..words.len() - 1).max_by(|a, b| pause(a).total_cmp(&pause(b)))).unwrap_or(0);
-                let middle = ((words[cut].last + words[cut + 1].first) / 2.0 / FRAME_SECONDS).round() as usize;
-                (self.at, self.again) = (middle.clamp(self.at + 1, to), if sentence.is_some() { SECOND } else { 4 * SECOND });
-                words.truncate(cut + 1);
+                self.keep_sentences(&mut words, heard.to);
             }
             let Some(last) = words.last() else { continue };
             let fresh = std::mem::replace(&mut self.fresh, style.ends(&last.text));
