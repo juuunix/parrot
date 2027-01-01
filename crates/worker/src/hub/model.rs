@@ -1,5 +1,6 @@
 //! Which models there are, which one is in use and what a video still needs. Downloads them, but only ones someone asked for.
 use super::line::{after_now, order_at};
+use super::shelf::done;
 use super::{Hub, Inside, StayAwake};
 use crate::fail::{fail, Fail, Why};
 use crate::jobs::{Engine, From, Job, State};
@@ -16,6 +17,8 @@ pub(super) struct Want {
     /// The model to use from then on. `None` if it is only for a video
     switch: Option<Engine>,
     from: From,
+    /// Videos that someone said yes for
+    agreed: Vec<String>,
     failed: Option<Why>,
 }
 
@@ -78,6 +81,10 @@ impl Inside {
         let gets = |w: &&Want| need.items.iter().any(|i| w.items.iter().any(|o| o.0 == i.0));
         self.wants.iter().filter(|w| w.failed.is_none()).find(gets).or_else(|| self.wants.iter().find(gets))
     }
+    fn coming_mut(&mut self, need: &Need) -> Option<&mut Want> {
+        let at = self.want_for(need).filter(|w| w.failed.is_none()).and_then(|w| self.wants.iter().position(|o| std::ptr::eq(o, w)))?;
+        self.wants.get_mut(at)
+    }
     pub(super) fn is_coming(&self, need: &Need) -> bool { self.want_for(need).is_some_and(|w| w.failed.is_none()) }
 
     /// Whether the videos behind this one wait for its model. The user just asked for it to be done again with that model
@@ -113,17 +120,26 @@ impl Inside {
     pub(super) fn tell_setup(&self) { self.tell("setup.changed", self.setup_view()); }
     fn tell_needs(&self) { for j in self.jobs.iter().filter(|j| j.state == State::Waiting && self.need(j).is_some()) { self.tell_job(j); } }
 
-    /// Drops downloads that no one waits for any more, for example because the video was removed
+    /// Drops downloads that no one waits for any more, for example because the video was removed.
+    /// A video from an AI counts only if the user said yes for that very video
     pub(super) fn drop_unused_wants(&mut self) {
-        let needed: Vec<&str> = self.jobs.iter().filter_map(|j| self.need(j)).flat_map(|n| n.items).map(|i| i.0).collect();
-        self.wants.retain(|w| w.switch.is_some() || w.items.iter().any(|i| needed.contains(&i.0)));
+        let waiting: Vec<(String, From, Vec<File>)> = self.jobs.iter().filter_map(|j| Some((j.video.id.clone(), j.from, self.need(j)?.items))).collect();
+        self.wants.retain(|w| w.switch.is_some() || waiting.iter().any(|(id, from, items)| {
+            (*from == From::App || w.agreed.contains(id)) && items.iter().any(|i| w.items.iter().any(|o| o.0 == i.0))
+        }));
+    }
+    /// Stays with the model in use. A video may still be waiting for the same download
+    fn drop_switch(&mut self) {
+        for w in &mut self.wants { w.switch = None; }
+        self.drop_unused_wants();
     }
     /// Without the app, stop what it asked for. What was downloaded is kept
     pub(super) fn drop_app_wants(&mut self) { self.wants.retain(|w| w.from == From::Ai); }
 
-    fn want(&mut self, items: Vec<File>, switch: Option<Engine>, from: From) {
-        self.wants.retain(|w| w.failed.is_none() && (switch.is_none() || w.switch.is_none()));
-        self.wants.push(Want { items, switch, from, failed: None });
+    fn want(&mut self, items: Vec<File>, switch: Option<Engine>, from: From, agreed: Vec<String>) {
+        self.wants.retain(|w| w.failed.is_none());
+        if switch.is_some() { self.drop_switch(); }
+        self.wants.push(Want { items, switch, from, agreed, failed: None });
     }
 }
 
@@ -150,36 +166,45 @@ impl Hub {
         let mut s = self.lock();
         if s.is_ready(engine) {
             self.choose(engine)?;
-            s.wants.retain(|w| w.switch.is_none());
+            s.drop_switch();
         } else if !s.wants.iter().any(|w| w.switch == Some(engine) && w.failed.is_none()) {
             let items = s.items_of(engine);
-            s.want(items, Some(engine), From::App);
+            s.want(items, Some(engine), From::App, Vec::new());
         }
         self.wake.notify_all();
         s.tell_setup();
+        s.tell_needs();
         Ok(s.setup_view())
     }
 
-    /// Stays with the model in use. A video may still be waiting for the same download
     pub(super) fn cancel_model(&self) -> Json {
         let mut s = self.lock();
-        for w in &mut s.wants { w.switch = None; }
-        s.drop_unused_wants();
+        s.drop_switch();
         s.tell_setup();
+        s.tell_needs();
         s.setup_view()
     }
 
     /// The user agreed to download what this video needs
     pub(super) fn allow(&self, id: &str, from: From) -> Result<Json, Fail> {
         let mut s = self.lock();
-        let Some(at) = s.place_of(id) else { return fail(Why::NotWaiting, "not in the queue") };
+        let Some(at) = s.place_of(id) else {
+            drop(s);
+            // An AI that was cut off runs the same command again. By then the video may be done
+            let found = if from == From::Ai { self.script_of(id).1 } else { None };
+            return found.map_or_else(|| fail(Why::NotWaiting, "not in the queue"), |entry| Ok(done(&entry, &self.files)));
+        };
         if let Some(need) = s.need(&s.jobs[at]) {
             if need.swap {
                 s.jobs[at].model = Some(Engine::Whisper);
                 self.jobs.save(&s.jobs[at])?;
             }
             if need.items.is_empty() { self.to_next(&mut s, &[id.to_string()]); }
-            else if need.swap || !s.is_coming(&need) { s.want(need.items, None, from); }
+            else if let Some(w) = s.coming_mut(&need) {
+                w.agreed.push(id.to_string());
+                // It goes on without the app then
+                if from == From::Ai { w.from = From::Ai; }
+            } else { s.want(need.items, None, from, vec![id.to_string()]); }
         }
         self.wake.notify_all();
         let Some(job) = s.job(id) else { return Ok(Json::Null) };
@@ -191,7 +216,9 @@ impl Hub {
     /// Stops the download for this video and asks again. A download that also changes the model in use goes on
     pub(super) fn disallow(&self, id: &str) -> Result<Json, Fail> {
         let mut s = self.lock();
-        let Some(need) = s.job(id).and_then(|j| s.need(j)) else { return fail(Why::NotWaiting, "not waiting for a model") };
+        let Some(job) = s.job(id) else { return fail(Why::NotWaiting, "not in the queue") };
+        // The download may have finished just before the user stopped it
+        let Some(need) = s.need(job) else { return Ok(s.view(job)) };
         s.wants.retain(|w| w.switch.is_some() || !need.items.iter().any(|i| w.items.iter().any(|o| o.0 == i.0)));
         s.tell_needs();
         Ok(s.job(id).map_or(Json::Null, |j| s.view(j)))

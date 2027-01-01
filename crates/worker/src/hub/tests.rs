@@ -762,3 +762,58 @@ fn redoing_with_a_model_that_is_not_there_holds_the_line() {
     assert_eq!((job.video.id.as_str(), job.model), ("aaaaaaaaaaa", Some(Engine::Whisper)));
     assert_eq!(h.lock().engine(), Engine::Tiny);
 }
+
+#[test]
+fn a_download_a_video_waits_for_outlives_the_switch_it_came_with() {
+    let h = hub("hub-model-shared");
+    both(&h);
+    let (pack, tiny) = (pack_for("en").unwrap().file, obj([("model", "TinyASR".into())]));
+    let waiting = |id: &str, from: From| {
+        ask(&h, if from == From::App { APP } else { AI }, id);
+        let mut s = h.lock();
+        let at = s.place_of(id).unwrap();
+        s.jobs[at].model = Some(Engine::Tiny);
+        s.jobs[at].runs = vec![Run { start: 0.0, end: 9.0, language: "en".into() }];
+    };
+    // The switch to TinyASR is already getting what this video was allowed to get
+    h.call(APP, "setup.use", &tiny).unwrap();
+    waiting("aaaaaaaaaaa", From::App);
+    h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    h.call(APP, "setup.use", &obj([("model", MODEL_NAME.into())])).unwrap();
+    assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("downloading"), "모델을 도로 바꿔도 영상이 기다리던 것은 받는다");
+    pretend(&h, pack);
+    h.download(&[VAD, LID, pack]);
+    assert_eq!((state(&h, "aaaaaaaaaaa").1, h.lock().engine()), (None, Engine::Whisper));
+    h.call(APP, "job.stop", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    h.files.remove_file(&h.files.data().join(pack.0)).unwrap();
+
+    // No one said yes for the AI's video, so a cancelled switch leaves nothing to download
+    h.call(APP, "setup.use", &tiny).unwrap();
+    waiting("bbbbbbbbbbb", From::Ai);
+    h.call(APP, "setup.cancel", &Json::Null).unwrap();
+    assert!(h.lock().wants.is_empty(), "허락받지 않은 영상 때문에 받지 않는다");
+
+    // The user said yes to the AI while the app was getting the same file
+    h.call(APP, "setup.use", &tiny).unwrap();
+    h.call(AI, "job.model", &obj([("videoId", "bbbbbbbbbbb".into())])).unwrap();
+    { let mut s = h.lock(); s.people.retain(|_, p| !p.app); s.app_seen = Instant::now() - LINGER * 2; }
+    assert!(!h.may_quit());
+    assert_eq!(state(&h, "bbbbbbbbbbb").1.as_deref(), Some("downloading"), "앱을 꺼도 허락받은 것은 받는다");
+}
+
+#[test]
+fn cancelling_a_download_that_just_finished_is_fine() {
+    let h = with_tiny("hub-model-late-cancel");
+    ask(&h, APP, "aaaaaaaaaaa");
+    let answer = h.call(APP, "job.model.cancel", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
+    assert_eq!(answer.str("state"), Some("waiting"));
+}
+
+#[test]
+fn an_ai_that_was_cut_off_can_run_the_same_download_again() {
+    let h = with_tiny("hub-model-again");
+    put(&h, "글.md", "aaaaaaaaaaa", "말");
+    let again = |who: u64, id: &str| h.call(who, "job.model", &obj([("videoId", id.into())]));
+    assert_eq!(again(AI, "aaaaaaaaaaa").unwrap().str("state"), Some("done"), "그사이 다 됐으면 그 글을 준다");
+    assert!(matches!(again(AI, "bbbbbbbbbbb"), Err(Fail::Because(Why::NotWaiting, _))));
+}

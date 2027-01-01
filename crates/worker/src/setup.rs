@@ -48,7 +48,8 @@ pub fn get_lid(files: &Files, keep: &mut dyn FnMut(u64) -> bool) -> Result<(), F
 pub fn get(files: &Files, items: &[(&str, Item)], keep: &mut dyn FnMut(u64) -> bool) -> Result<(), Fail> {
     if items.iter().all(|i| have(files, i)) { return Ok(()); }
     // In development, use files already on this Mac as if they were downloaded, so the large models aren't fetched again
-    let pretend = if cfg!(feature = "installed") { None } else { std::env::var("YTS_MODEL_FROM").ok() };
+    // Tests never go to the internet, even by mistake
+    let pretend = if cfg!(feature = "installed") { None } else if cfg!(test) { Some("file:///no-downloads-in-tests".into()) } else { std::env::var("YTS_MODEL_FROM").ok() };
     get_all(files, items, pretend.as_deref(), files.free_space(files.data())?, &patience, keep)
 }
 
