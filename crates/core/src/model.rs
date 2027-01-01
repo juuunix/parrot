@@ -23,14 +23,18 @@ pub const TINY_NAME: &str = "TinyASR";
 #[derive(Clone, Copy, Debug)]
 pub struct Pack { pub file: (&'static str, Item<'static>), pub languages: &'static [&'static str] }
 
-/// The version of the models we checked. Newer ones come with an app update
+/// A file of TinyASR, in the version we checked. Newer ones come with an app update
 macro_rules! tiny {
-    ($name:literal, $sha256:literal, $size:literal) => {
-        (concat!("models/", $name), Item { url: concat!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/", $name), sha256: $sha256, size: $size })
+    ($name:expr, $sha256:literal, $size:literal) => {
+        (concat!("models/", $name), Item {
+            url: concat!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/", $name),
+            sha256: $sha256,
+            size: $size,
+        })
     };
 }
 macro_rules! pack {
-    ($name:literal, $sha256:literal, $size:literal, [$($language:literal),*]) => { Pack { file: (concat!("models/", $name, ".tzf.gz"), Item { url: concat!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/", $name, ".tzf.gz"), sha256: $sha256, size: $size }), languages: &[$($language),*] } };
+    ($name:literal, $sha256:literal, $size:literal, $languages:expr) => { Pack { file: tiny!(concat!($name, ".tzf.gz"), $sha256, $size), languages: &$languages } };
 }
 
 /// Tells which language is spoken

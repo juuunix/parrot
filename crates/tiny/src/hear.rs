@@ -4,7 +4,7 @@ use crate::words::*;
 use crate::{Res, RATE};
 
 /// Samples per frame (40 ms)
-pub const FRAME: usize = 640;
+const FRAME: usize = 640;
 const SECOND: usize = RATE / FRAME;
 /// This much silence ends a sentence
 const LONG_PAUSE: usize = 3 * SECOND;

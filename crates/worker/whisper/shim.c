@@ -31,4 +31,3 @@ static struct whisper_full_params params(const char *language) {
 int yt_transcribe(struct whisper_context *ctx, const float *samples, int n, const char *language) {
     return whisper_full(ctx, params(language), samples, n);
 }
-

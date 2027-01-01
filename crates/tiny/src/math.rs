@@ -114,7 +114,6 @@ pub fn gelu(x: &mut [f32]) {
     });
 }
 
-
 pub fn squares(x: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 16];
     let (wide, rest) = x.as_chunks::<16>();

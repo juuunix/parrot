@@ -12,7 +12,7 @@ mod words;
 mod zap;
 mod zip;
 
-pub use hear::{flags, Hearing, Piece, FRAME};
+pub use hear::{flags, Hearing, Piece};
 pub use lid::Lid;
 pub use model::Model;
 pub use words::Word;

@@ -50,7 +50,7 @@ impl Model {
     }
 
     /// The languages it can write
-    pub fn languages(&self) -> impl Iterator<Item = &str> { self.styles.iter().map(|s| s.code.as_str()) }
+    fn languages(&self) -> impl Iterator<Item = &str> { self.styles.iter().map(|s| s.code.as_str()) }
 
     /// Which of its languages `code` is. A plain code also fits its first variant ("zh" for "zh-Hans").
     pub fn language(&self, code: &str) -> Option<usize> {

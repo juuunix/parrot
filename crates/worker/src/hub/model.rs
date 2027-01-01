@@ -250,12 +250,11 @@ impl Hub {
     fn to_next(&self, s: &mut Inside, ids: &[String]) {
         let (mut moved, rest): (Vec<Job>, Vec<Job>) = std::mem::take(&mut s.jobs).into_iter().partition(|j| ids.contains(&j.video.id));
         s.jobs = rest;
-        let mut at = after_now(s, &s.jobs);
-        for job in &mut moved {
+        let first = after_now(s, &s.jobs);
+        for (at, job) in (first..).zip(&mut moved) {
             job.order = order_at(&s.jobs, at).unwrap_or(job.order);
             if let Err(e) = self.jobs.save(job) { self.note_unsaved(job, &e); }
             s.jobs.insert(at, job.clone());
-            at += 1;
         }
         for job in &moved { s.tell_job(job); }
     }
