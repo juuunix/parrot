@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn every_language_has_a_name_and_works_with_whisper() {
         for l in parrot_core::model::PACKS.iter().flat_map(|p| p.languages) {
-            assert!(parrot_core::lang::is_known(for_whisper(l)), "위스퍼가 모르는 말: {l}");
+            assert!(parrot_core::lang::is_known(l) && parrot_core::lang::whisper_knows(for_whisper(l)), "위스퍼가 모르는 말: {l}");
             assert_ne!(parrot_core::lang::name(l), *l, "이름이 없는 말");
         }
     }

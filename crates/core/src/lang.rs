@@ -1,4 +1,4 @@
-//! Codes and names of the languages Whisper knows.
+//! Codes and names of the languages we can transcribe.
 
 const LANGUAGES: [(&str, &str); 100] = [
     ("en", "English"), ("zh", "Chinese"), ("de", "German"), ("es", "Spanish"), ("ru", "Russian"), ("ko", "Korean"),
@@ -26,5 +26,6 @@ const MORE: [(&str, &str); 4] = [("or", "Odia"), ("ky", "Kyrgyz"), ("kmr", "Kurd
 pub fn name(code: &str) -> &str { LANGUAGES.iter().chain(&MORE).find(|(c, _)| *c == code).map_or(code, |(_, n)| n) }
 
 /// Whether this is a language code we may pass on
-pub fn is_known(code: &str) -> bool { LANGUAGES.iter().any(|(c, _)| *c == code) }
+pub fn is_known(code: &str) -> bool { LANGUAGES.iter().chain(&MORE).any(|(c, _)| *c == code) }
+pub fn whisper_knows(code: &str) -> bool { LANGUAGES.iter().any(|(c, _)| *c == code) }
 
