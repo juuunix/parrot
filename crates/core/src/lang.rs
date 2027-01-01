@@ -21,7 +21,7 @@ const LANGUAGES: [(&str, &str); 100] = [
 ];
 
 /// Languages only TinyASR knows
-const MORE: [(&str, &str); 3] = [("ky", "Kyrgyz"), ("kmr", "Kurdish"), ("ckb", "Kurdish")];
+const MORE: [(&str, &str); 4] = [("or", "Odia"), ("ky", "Kyrgyz"), ("kmr", "Kurdish"), ("ckb", "Kurdish")];
 
 pub fn name(code: &str) -> &str { LANGUAGES.iter().chain(&MORE).find(|(c, _)| *c == code).map_or(code, |(_, n)| n) }
 

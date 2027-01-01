@@ -151,11 +151,13 @@ fn file_for(engine: Engine, language: &str) -> Result<&'static str, String> {
     match engine { Engine::Whisper => Ok(MODEL.0), Engine::Tiny => pack_for(language).map(|p| p.file.0).ok_or_else(|| format!("no model for {language}")) }
 }
 
+/// Whisper doesn't know every language we can detect. Gives the closest one it does
+fn for_whisper(language: &str) -> &str { match language { "ky" => "kk", "kmr" => "tr", "ckb" => "fa", "or" => "bn", l => l } }
+
 impl Order<'_> {
     fn to_json(&self, files: &Files) -> Result<Json, String> {
         let runs = self.runs.iter().map(|r| {
-            // Whisper doesn't know these. Use the closest language it does
-            let language = match (self.engine, r.language.as_str()) { (Engine::Whisper, "ky") => "kk", (Engine::Whisper, "kmr") => "tr", (Engine::Whisper, "ckb") => "fa", (_, l) => l };
+            let language = if self.engine == Engine::Whisper { for_whisper(&r.language) } else { &r.language };
             let Json::Obj(mut run) = (Run { language: language.to_string(), ..r.clone() }).to_json() else { return Err("not a run".to_string()) };
             run.push(("model".into(), files.data().join(file_for(self.engine, &r.language)?).to_string_lossy().into_owned().into()));
             Ok(Json::Obj(run))
@@ -306,6 +308,14 @@ mod tests {
             assert_eq!(News::from_json(&Json::parse(&line).unwrap()), Some(n));
         }
         assert_eq!(News::from_json(&obj([])), None);
+    }
+
+    #[test]
+    fn every_language_has_a_name_and_works_with_whisper() {
+        for l in parrot_core::model::PACKS.iter().flat_map(|p| p.languages) {
+            assert!(parrot_core::lang::is_known(for_whisper(l)), "위스퍼가 모르는 말: {l}");
+            assert_ne!(parrot_core::lang::name(l), *l, "이름이 없는 말");
+        }
     }
 
     #[test]
