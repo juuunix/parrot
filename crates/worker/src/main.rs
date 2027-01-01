@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     let done = match args[..] {
         ["serve"] => server::serve().map_err(|e| e.to_string()),
         ["plan", wav, vad, lid] => listen::plan(Path::new(wav), Path::new(vad), Path::new(lid)),
-        ["listen", wav, vad, order] => listen::child(Path::new(wav), Path::new(vad), order),
+        ["listen", wav, vad] => listen::child(Path::new(wav), Path::new(vad)),
         _ => Err("Parrot starts this program by itself. Use the parrot command instead.".into()),
     };
     match done { Ok(()) => ExitCode::SUCCESS, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } }

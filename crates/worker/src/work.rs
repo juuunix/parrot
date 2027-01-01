@@ -172,7 +172,8 @@ impl Work<'_> {
                     if !fits { self.jobs.forget_parts(&job.video.id)?; parts.clear(); }
                     Ok(fits)
                 }
-                News::Checked(_) | News::Runs(_) => fail(Why::Crashed, "languages out of order"),
+                News::Checked(_) => Ok(true),
+                News::Runs(_) => fail(Why::Crashed, "languages out of order"),
                 News::Part(index, part) => {
                     if index != parts.len() { return fail(Why::Crashed, "chunks out of order"); }
                     self.jobs.add_part(&job.video.id, index, &part)?;

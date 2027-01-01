@@ -37,7 +37,7 @@ pub enum News {
     Probs(Vec<f32>),
     /// Seconds of speech, and the start and end of each chunk
     Speech { seconds: f64, spans: Vec<(f64, f64)> },
-    /// How much of finding the languages is done, 0 to 1
+    /// How much of finding the languages is done, 0 to 1. While transcribing it only shows that the process is still working
     Checked(f64),
     /// Which language is spoken where
     Runs(Vec<Run>),
@@ -97,7 +97,7 @@ fn new_probs(wav: &Wav, vad: &Path, done: &mut dyn FnMut(f64) -> Result<(), Stri
     Ok(probs)
 }
 
-/// Exits as soon as stdin closes because the parent died
+/// Exits as soon as stdin closes because the parent died. Nothing else may read from stdin after this
 fn end_with_parent() {
     std::thread::spawn(|| {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
@@ -168,13 +168,17 @@ impl Order<'_> {
 }
 
 /// Work done in the transcription process. Goes on after the chunks that are already done.
-pub fn child(path: &Path, vad: &Path, order: &str) -> Result<(), String> {
+///
+/// The order is the first line of stdin. With thousands of changes of language it is too long for an argument.
+pub fn child(path: &Path, vad: &Path) -> Result<(), String> {
+    let mut order = String::new();
+    std::io::stdin().read_line(&mut order).map_err(|e| e.to_string())?;
     end_with_parent();
-    let order = Json::parse(order).map_err(|e| format!("{e:?}"))?;
+    let order = Json::parse(&order).map_err(|e| format!("{e:?}"))?;
     let runs = order.get("runs").and_then(Json::as_arr).and_then(|r| r.iter().map(|r| Some((Run::from_json(r)?, PathBuf::from(r.str("model")?)))).collect::<Option<Vec<_>>>()).ok_or("no languages given")?;
     let (kept, end) = (order.num("kept").unwrap_or(0.0) as usize, order.num("end"));
     let wav = Wav::open(path).map_err(|e| e.to_string())?;
-    let probs = probs_of(path, &wav, vad, &mut |_| Ok(()))?;
+    let probs = probs_of(path, &wav, vad, &mut |p| tell(News::Checked(p)))?;
     match order.str("engine").and_then(Engine::from_name).ok_or("unknown model")? {
         Engine::Whisper => with_whisper(&wav, &probs, &runs, kept),
         Engine::Tiny => with_tiny(&wav, &probs, &runs, kept, end.map(|e| (e, order.get("whole") == Some(&Json::Bool(true))))),
@@ -219,7 +223,8 @@ fn with_tiny(wav: &Wav, probs: &[f32], runs: &[(Run, PathBuf)], kept: usize, don
         let (_, model) = match &mut open { Some(o) => o, none => none.insert((file, parrot_tiny::Model::open(file)?)) };
         let language = model.language(&run.language).ok_or_else(|| format!("the model doesn’t know {}", run.language))?;
         let flags = parrot_tiny::flags(probs, VAD_WINDOW, model.speech);
-        let read = |a: usize, b: usize| wav.read(a, b).map_err(|e| e.to_string());
+        // Hours of sound without a word give no chunks. Say at every read that we are still working
+        let read = |a: usize, b: usize| { tell(News::Checked(b as f64 / wav.len() as f64))?; wav.read(a, b).map_err(|e| e.to_string()) };
         let mut hearing = parrot_tiny::Hearing::new(model, language, &flags, &read, (run.start, run.end), done.filter(|d| d.0 > run.start));
         while let Some(piece) = hearing.next_piece()? {
             tell(News::Part(index, Part { start: piece.start, end: piece.end, segments: sentences(&piece.words) }))?;
@@ -247,20 +252,22 @@ type Tell<'a> = dyn FnMut(News) -> Result<bool, Fail> + 'a;
 
 /// Finds which language is spoken where
 pub fn find_runs(files: &Files, wav: &Path, stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
-    start(&["plan".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str(), files.data().join(LID.0).as_os_str()], stop, news)
+    start(&["plan".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str(), files.data().join(LID.0).as_os_str()], "", stop, news)
 }
 
 /// Transcribes what `order` leaves to do
 pub fn run(files: &Files, wav: &Path, order: &Order, stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
     let order = order.to_json(files).or_else(|e| fail(Why::Unknown, e))?.to_string();
-    start(&["listen".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str(), order.as_ref()], stop, news)
+    start(&["listen".as_ref(), wav.as_os_str(), files.data().join(VAD.0).as_os_str()], &format!("{order}\n"), stop, news)
 }
 
-/// Runs this program for one of the above. Calls `news` for each event. If `news` returns `false`, stops and returns `false`; returns `true` when it runs to the end.
-fn start(args: &[&std::ffi::OsStr], stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
+/// Runs this program for one of the above, with `input` as the start of its stdin. Calls `news` for each event. If `news` returns `false`, stops and returns `false`; returns `true` when it runs to the end.
+fn start(args: &[&std::ffi::OsStr], input: &str, stop: &Stop, news: &mut Tell) -> Result<bool, Fail> {
     let mut command = Command::new(std::env::current_exe()?);
     command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut run = stop.spawn(&mut command)?;
+    // If it died already, reading from it below tells why. Stdin stays open until it ends
+    let _ = run.child.stdin.as_mut().expect("pipe").write_all(input.as_bytes());
     let out = BufReader::new(run.child.stdout.take().expect("pipe"));
     let mut errors = run.child.stderr.take().expect("pipe");
     let errors = std::thread::spawn(move || {
