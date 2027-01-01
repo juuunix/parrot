@@ -24,7 +24,7 @@ impl Hub {
             if let Some(job) = s.job(&id).filter(|j| j.video.is_known()) { return Ok(obj([("state", "queued".into()), ("lost", s.lost.into()), ("video", s.view(job))])); }
         }
         // Report missing setup first; the download tool may not be there yet either
-        if !self.lock().has_model() { return fail(Why::NoModel, ""); }
+        if !self.lock().models().any() { return fail(Why::NoModel, ""); }
         let video = self.info(&id, &request, stop)?;
         let about = obj([("videoId", id.as_str().into()), ("title", video.title.as_str().into()), ("channel", video.channel.as_str().into()), ("seconds", video.seconds.into())]);
         let mut s = self.lock();
@@ -96,7 +96,7 @@ impl Hub {
     }
 
     pub(super) fn enqueue(&self, id: &str, from: From, language: Option<&str>, model: Option<Engine>, redo: bool, stop: &Stop) -> Result<Json, Fail> {
-        if !self.lock().has_model() { return fail(Why::NoModel, ""); }
+        if !self.lock().models().any() { return fail(Why::NoModel, ""); }
         if language.is_some_and(|l| !parrot_core::lang::is_known(l)) { return fail(Why::BadRequest, "unknown language"); }
         let known = {
             let (s, found) = self.script_of(id);
@@ -180,7 +180,7 @@ impl Hub {
         for j in &line { if s.job(&j.video.id).is_none_or(|old| old.order != j.order) { self.jobs.save(j)?; } }
         s.jobs = line;
         self.log.write(Level::Info, "job.moved", &s.jobs[at].request, obj([("videoId", id.into()), ("at", at.into())]));
-        for j in &s.jobs { s.tell_job(j); }
+        s.tell_jobs();
         Ok(s.line())
     }
 

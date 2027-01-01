@@ -10,7 +10,7 @@ mod tidy;
 mod tests;
 
 use line::next_order;
-use model::Want;
+use model::{Models, Want};
 use crate::child::Stop;
 use crate::fail::{fail, Fail, Why};
 use crate::jobs::{Engine, From, Job, Jobs, State};
@@ -145,31 +145,39 @@ impl Inside {
     fn tell_library(&self) { self.tell("library.changed", Json::Null); }
 
     /// A job as the UI and the AI see it
-    fn view(&self, job: &Job) -> Json {
+    fn view(&self, job: &Job) -> Json { self.view_with(&self.models(), job) }
+    fn view_with(&self, models: &Models, job: &Job) -> Json {
         let now = self.doing(&job.video.id);
         let Json::Obj(mut items) = job.to_json() else { return Json::Null };
         items.retain(|(k, _)| k != "requestId" && k != "runs");
         // It waits for a model, not for its turn
-        if let Some(need) = self.need(job).filter(|_| job.state == State::Waiting && now.is_none()) {
+        if let Some(need) = models.need(job).filter(|_| job.state == State::Waiting && now.is_none()) {
             for (k, v) in &mut items { if k == "state" { *v = "model".into(); } }
             items.push(("need".into(), self.need_view(&need)));
         }
         items.push(("progress".into(), now.map_or(0.0, |n| n.progress).into()));
         items.push(("failure".into(), job.error.map(Why::to_json).into()));
         items.push(("retrying".into(), now.is_some_and(|n| n.retrying).into()));
-        items.push(("left".into(), self.left(job).into()));
+        items.push(("left".into(), self.left(models, job).into()));
         Json::Obj(items)
     }
-    fn line(&self) -> Json { self.jobs.iter().map(|j| self.view(j)).collect::<Vec<_>>().into() }
+    fn line(&self) -> Json {
+        let models = self.models();
+        self.jobs.iter().map(|j| self.view_with(&models, j)).collect::<Vec<_>>().into()
+    }
+    /// For when a change to one video changes the numbers of the others too
+    fn tell_jobs(&self) {
+        let models = self.models();
+        for j in &self.jobs { self.tell("job.changed", self.view_with(&models, j)); }
+    }
 
     /// Rough time (seconds) until this job is done, including the videos ahead of it.
-    fn left(&self, job: &Job) -> f64 {
+    fn left(&self, models: &Models, job: &Job) -> f64 {
         // Seconds per second of video. Transcribing 5 minutes on the development Mac took 7 to 9 seconds with TinyASR and 70 to 89 with Whisper. Downloading and loading the model are added separately
         const TINY: f64 = 0.03;
         const WHISPER: f64 = 0.28;
         const START: f64 = 20.0;
-        let normal = self.engine();
-        let rate_of = |j: &Job| if j.model.unwrap_or(normal) == Engine::Tiny { TINY } else { WHISPER };
+        let rate_of = |j: &Job| if j.model.unwrap_or(models.engine) == Engine::Tiny { TINY } else { WHISPER };
         let one = |j: &Job| match self.doing(&j.video.id) {
             Some(n) if j.state == State::Transcribing => {
                 let done = n.progress - n.first.unwrap_or(0.0);
@@ -178,7 +186,7 @@ impl Inside {
             }
             _ => j.video.seconds * rate_of(j) + START,
         };
-        self.jobs.iter().filter(|j| j.state != State::Failed && j.order <= job.order && (j.video.id == job.video.id || j.state != State::Waiting || self.need(j).is_none())).map(one).sum::<f64>()
+        self.jobs.iter().filter(|j| j.state != State::Failed && j.order <= job.order && (j.video.id == job.video.id || j.state != State::Waiting || models.need(j).is_none())).map(one).sum::<f64>()
     }
 }
 
@@ -316,7 +324,8 @@ impl Hub {
         let from_ai = |id: &str| s.job(id).is_some_and(|j| j.from == From::Ai);
         if let Some(n) = s.now.as_ref().filter(|n| now - s.app_seen > LINGER && !from_ai(&n.id)) { n.stop.stop(); }
         if now - s.app_seen > LINGER { s.drop_app_wants(); }
-        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed && s.need(j).is_none_or(|n| s.is_coming(&n)));
+        let models = s.models();
+        let work_left = s.moving || s.now.is_some() || s.jobs.iter().any(|j| j.from == From::Ai && j.state != State::Failed && models.need(j).is_none_or(|n| s.is_coming(&n)));
         if work_left || now - s.anyone_seen < LINGER { return false; }
         s.closing = true;
         self.wake.notify_all();

@@ -743,7 +743,7 @@ fn a_language_tiny_does_not_know_is_offered_to_whisper() {
     assert_eq!((need.get("swap"), need.num("size"), need.str("model")), (Some(&Json::Bool(true)), Some(0.0), Some(MODEL_NAME)));
     h.call(APP, "job.model", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
     assert_eq!(h.next().unwrap().0.model, Some(Engine::Whisper));
-    assert_eq!(h.lock().engine(), Engine::Tiny, "설정은 바뀌지 않는다");
+    assert_eq!(h.lock().models().engine, Engine::Tiny, "설정은 바뀌지 않는다");
 }
 
 #[test]
@@ -754,13 +754,13 @@ fn redoing_with_a_model_that_is_not_there_holds_the_line() {
     h.call(APP, "script.redo", &obj([("videoId", "aaaaaaaaaaa".into()), ("model", MODEL_NAME.into())])).unwrap();
     ask(&h, APP, "bbbbbbbbbbb");
     assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("downloading"));
-    { let s = h.lock(); let n = s.need(&s.jobs[0]).unwrap(); assert!(s.holds_the_line(&s.jobs[0], &n)); }
+    { let s = h.lock(); let n = s.models().need(&s.jobs[0]).unwrap(); assert!(s.holds_the_line(&s.jobs[0], &n)); }
     pretend(&h, MODEL);
     h.download(&[MODEL]);
     assert_eq!(line(&h), "ab");
     let (job, _) = h.next().unwrap();
     assert_eq!((job.video.id.as_str(), job.model), ("aaaaaaaaaaa", Some(Engine::Whisper)));
-    assert_eq!(h.lock().engine(), Engine::Tiny);
+    assert_eq!(h.lock().models().engine, Engine::Tiny);
 }
 
 #[test]
@@ -783,7 +783,7 @@ fn a_download_a_video_waits_for_outlives_the_switch_it_came_with() {
     assert_eq!(state(&h, "aaaaaaaaaaa").1.as_deref(), Some("downloading"), "모델을 도로 바꿔도 영상이 기다리던 것은 받는다");
     pretend(&h, pack);
     h.download(&[VAD, LID, pack]);
-    assert_eq!((state(&h, "aaaaaaaaaaa").1, h.lock().engine()), (None, Engine::Whisper));
+    assert_eq!((state(&h, "aaaaaaaaaaa").1, h.lock().models().engine), (None, Engine::Whisper));
     h.call(APP, "job.stop", &obj([("videoId", "aaaaaaaaaaa".into())])).unwrap();
     h.files.remove_file(&h.files.data().join(pack.0)).unwrap();
 

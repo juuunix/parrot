@@ -21,14 +21,15 @@ impl Hub {
         loop {
             if s.closing { return None; }
             let app = s.people.values().any(|p| p.app);
+            let models = s.models();
             // Skip videos that need a model. Each one that holds the line ends the search
-            let ready = s.jobs.iter().position(|j| j.state == State::Waiting && (app || j.from == From::Ai) && s.need(j).is_none_or(|n| s.holds_the_line(j, &n)))
-                .filter(|&at| s.has_model() && s.need(&s.jobs[at]).is_none());
+            let ready = s.jobs.iter().position(|j| j.state == State::Waiting && (app || j.from == From::Ai) && models.need(j).is_none_or(|n| s.holds_the_line(j, &n)))
+                .filter(|&at| models.any() && models.need(&s.jobs[at]).is_none());
             if let Some(at) = ready {
                 if s.jobs[at].model.is_none() {
                     // From here on this video keeps its model. Chunks without one are from before there was a choice
                     let old = self.jobs.parts(&s.jobs[at].video.id).is_ok_and(|p| !p.is_empty());
-                    s.jobs[at].model = Some(if old { Engine::Whisper } else { s.engine() });
+                    s.jobs[at].model = Some(if old { Engine::Whisper } else { models.engine });
                     if let Err(e) = self.jobs.save(&s.jobs[at]) { self.note_unsaved(&s.jobs[at], &e); }
                 }
                 let job = self.to_front(&mut s, at);
@@ -75,7 +76,7 @@ impl Hub {
             old: &|id, folder| newest_in(&self.library_or_last(), folder, id),
             redo: &|| self.wants_redo(job),
             planned: &|runs| self.planned(id, runs),
-            ready: &|| { let s = self.lock(); s.job(id).is_none_or(|j| s.need(j).is_none()) },
+            ready: &|| { let s = self.lock(); s.job(id).is_none_or(|j| s.models().need(j).is_none()) },
             kept: &|| self.kept(id),
             retrying: &|on| self.retrying(id, on),
             saving: &self.saving,
@@ -151,7 +152,7 @@ impl Hub {
         match done {
             Ok(path) => self.finished(&mut s, at, &path),
             // Also when it turned out to need a model
-            Err(Fail::Stopped) => { s.jobs[at].state = State::Waiting; let _ = self.jobs.save(&s.jobs[at]); for j in &s.jobs { s.tell_job(j); } }
+            Err(Fail::Stopped) => { s.jobs[at].state = State::Waiting; let _ = self.jobs.save(&s.jobs[at]); s.tell_jobs(); }
             Err(Fail::Because(why, detail)) => self.failed(&mut s, at, why, detail),
         }
     }
