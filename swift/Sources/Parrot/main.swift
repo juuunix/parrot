@@ -115,23 +115,15 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserN
         root.installGlass()
     }
 
-    /// Makes the whole UI again, because its text is set when it is made. What was open stays open.
+    /// Makes all views again, because their text is set when they are made. What was open stays open.
     private func relabel() {
-        let old = app!
-        old.updateTimer?.invalidate(); old.toastTimer?.invalidate(); old.updateOffering = false
         root = RootView()
         window.contentView = root
         addGlass()
-        makeApp()
+        app.move(to: root)
         NSApp.mainMenu = makeMenu()
-        app.library = old.library; app.jobs = old.jobs; app.setup = old.setup; app.connection = old.connection; app.open = old.open; app.tries = old.tries; app.lost = old.lost
-        app.update = old.update; app.updateWanted = old.updateWanted; app.drawnOnce = true
-        app.side.link.value = old.side.link.value; app.side.link.isEnabled = old.side.link.isEnabled
-        app.side.find.value = old.side.find.value; app.search()
-        app.drawLists(); app.drawMain()
         window.makeFirstResponder(nil)
         app.openSettings()
-        app.watchUpdates()
         Task { await app.loadJobs(); await app.loadLibrary() }
     }
 

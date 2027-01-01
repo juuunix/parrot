@@ -290,8 +290,11 @@ final class SettingRow: Box {
     required init?(coder: NSCoder) { fatalError() }
 
     func redraw() {
-        // Don't take away the list the user is choosing from
-        if (right as? PickBox)?.isOpen == true { return }
+        // Don't take away the list the user is choosing from. Catch up once it closes
+        if let box = right as? PickBox, box.isOpen {
+            box.onClose = { [weak self] in DispatchQueue.main.async { self?.redraw() } }
+            return
+        }
         removeAll()
         let d = draw()
         name.text = TextStyle.setting.string(d.name, color: Color.text)

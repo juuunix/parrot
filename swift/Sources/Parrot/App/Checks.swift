@@ -20,7 +20,7 @@ extension App {
         leave()
         // Even if it is refused, the user has already tried this link. Don't fill it in again when they come back
         Shell.call("used", ["url": url])
-        let before = open, back = place(), shown = (body: main.body, parts: jobParts)
+        let before = open, back = place(), shown = (root: root, body: main.body, parts: jobParts)
         let mine = Check(url: url, asks: asks)
         open = .check(mine)
         // A link to transcribe right away joins the list in progress, and the field is cleared for the next one
@@ -30,7 +30,7 @@ extension App {
         let goBack = { [self] in
             if case .check(let c)? = before, !checks.contains(where: { $0 === c }) { open = nil } else { open = before }
             drawLists()
-            if let parts = shown.parts, let j = job(parts.id), j.state != "failed" {
+            if shown.root === root, let parts = shown.parts, let j = job(parts.id), j.state != "failed" {
                 // Put a running job's text back as it was instead of reading it again, so the reading position survives
                 closeMenu(); drawTop()
                 main.show(shown.body)

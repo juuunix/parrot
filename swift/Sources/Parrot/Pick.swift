@@ -11,6 +11,7 @@ final class PickBox: Pressable {
     fileprivate var list: PickMenu?
     private var monitor: Any?
     var onPick: (String) -> Void = { _ in }
+    var onClose: () -> Void = {}
     var isOpen: Bool { list != nil }
 
     /// With `wide`, the caller sets the width, and the note of the chosen option shows in the box too.
@@ -97,6 +98,7 @@ final class PickBox: Pressable {
         layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         setAccessibilityExpanded(false)
         refresh()
+        onClose()
     }
     override func viewWillMove(toWindow new: NSWindow?) { super.viewWillMove(toWindow: new); if new == nil { close() } }
 }

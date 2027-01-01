@@ -42,7 +42,7 @@ final class App {
     var copyTimer: Timer?
     var menu: (box: MenuView, button: IconButton, monitor: Any?)?
 
-    let root: RootView
+    private(set) var root: RootView
     var side: SideView { root.side }
     var main: MainView { root.main }
     /// The first screen is fully drawn. Shows the window.
@@ -69,6 +69,26 @@ final class App {
         self.root = root
         // Show placeholders until the list loads for the first time
         side.list.set([.section(L("Library"))] + (0..<4).map { .loading($0) })
+        connectRoot()
+        Shell.shared.onNews = { [unowned self] name, data in heard(name, data) }
+        Shell.shared.onLink = { [unowned self] tries in link(tries) }
+    }
+
+    /// Shows everything in a new, empty view, in the language now chosen. Work in progress goes on.
+    func move(to new: RootView) {
+        closeMenu()
+        toastTimer?.invalidate()
+        updateOffering = false
+        let (link, find) = (side.link.value, side.find.value), canLink = side.link.isEnabled
+        root = new
+        connectRoot()
+        side.link.value = link; side.link.isEnabled = canLink
+        side.find.value = find
+        search()
+        drawLists(); drawMain()
+    }
+
+    private func connectRoot() {
         side.link.onInput = { [unowned self] in say("") }
         side.link.onPaste = { [unowned self] in check() }
         side.link.onEnter = { [unowned self] in
@@ -95,8 +115,6 @@ final class App {
         side.list.onRedraw = { [unowned self] in drawLists() }
         root.onFold = { [unowned self] in foldSide(!root.folded) }
         root.fold(false, animated: false)
-        Shell.shared.onNews = { [unowned self] name, data in heard(name, data) }
-        Shell.shared.onLink = { [unowned self] tries in link(tries) }
     }
 
     func ask(_ method: String, _ params: Obj = [:]) async throws -> Obj { try await Shell.shared.askObj(method, params) }
